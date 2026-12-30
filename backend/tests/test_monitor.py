@@ -15,7 +15,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from app import alertes, cloudflare, comptes, config, courbes, main, plateformes, railway, reseau, securite, sondes, stats, suivis, visites
+from app import alertes, cloudflare, comptes, config, courbes, main, plateformes, railway, rapport, reseau, securite, sondes, stats, suivis, visites
 from app.base import Base
 
 ZF = next(p for p in config.PLATEFORMES_INITIALES if p["id"] == "zinafast")
@@ -434,6 +434,30 @@ def test_alertes_utilisateurs(base):
     assert "source_stats:zinafast" in passe(base)
     c = courbes.construire(base, plateformes.trouver(base, "zinafast"), T - 3600, T + 60)
     assert "utilisateurs" in [g["id"] for g in c["graphes"]]
+
+
+def test_paiements_arretes(base):
+    base.ecrire("UPDATE plateformes SET stats='https://x/' WHERE id='zinafast'")
+
+    def alerte(**v):
+        paiements = {"dernier": T - 7200, "silence": 7200, "clients_sans_succes": 0, "essais": 100, "reussis": 60, "semaines": [0, 0, 0, 0], **v}
+        r = stats.Releve.model_validate({**releve(), "paiements": paiements}).model_dump()
+        stats.enregistrer(base, "zinafast", r)
+        return passe(base).get("paiements:zinafast")
+
+    assert not alerte()                                                     # peu de ventes à ces heures : silence normal
+    assert not alerte(clients_sans_succes=4)                                # quelques abandons, comme d'habitude
+    assert not alerte(semaines=[9, 12, 4, 8])                               # une semaine creuse suffit à douter
+    a = alerte(semaines=[9, 12, 6, 8])
+    assert a["gravite"] == "moyenne" and "de 6 à 12" in a["detail"] and "2 h 00" in a["detail"]
+    a = alerte(clients_sans_succes=9)                                       # la même alerte s'aggrave
+    assert a["gravite"] == "critique" and a["detail"].startswith("9 clients") and "prestataire de paiement" in a["action"]
+    assert alerte()                                                         # sans nouveau paiement, pas de faux « c'est réglé »
+    base.poser("source_stats:zinafast", {"echecs": 1, "erreur": "404"})
+    assert alerte(dernier=T)                                                # connecteur muet : on ne sait pas
+    base.poser("source_stats:zinafast", {"echecs": 0, "erreur": ""})
+    assert not alerte(dernier=T, silence=0)
+    assert not alerte(clients_sans_succes=3, essais=10, reussis=5) and alerte(clients_sans_succes=8, essais=10, reussis=5)
 
 
 def test_releve_ne_garde_que_des_nombres(monkeypatch):
@@ -896,3 +920,39 @@ def test_suivis_par_l_api(sans_reseau, monkeypatch):
     assert a.post(u + "/pages", json=autre).status_code == 409 and a.post(u + "/pages", json={**autre, "forcer": True}).status_code == 201
     a.delete(u)
     assert "sua.test" not in "\n".join(main.base.cx.iterdump())
+
+
+# ---------- Rapports et prospects ----------
+
+def test_rapport(base):
+    p = plateformes.trouver(base, "zinafast")
+    vide = rapport.construire(base, plateformes.trouver(base, "sirago"), T)
+    assert vide["debut"] is None and vide["en_ligne"] is None and vide["attaques"] is None    # rien mesuré : ne rien inventer
+    for i in range(8):
+        mesure(base, T - 60 * i, i > 1, ms=400)
+    for debut, fin in ((T - 900, T - 300), (T - 50 * 86400, T - 49 * 86400)):
+        base.ecrire("INSERT INTO alertes(cle,plateforme,gravite,titre,detail,debut,fin) "
+                    "VALUES('panne:zinafast:site','zinafast','critique','x','y',?,?)", debut, fin)
+    base.ecrire("INSERT INTO series VALUES(?,'zinafast','','attaque_scan',12)", T - 60)
+    r = rapport.construire(base, p, T)
+    assert r["en_ligne"] == 75 and r["vitesse"] == 400 and r["verifications"] == 8 and r["debut"] == T - 420
+    assert len(r["pannes"]) == r["signales"] == r["regles"] == 1 and r["attaques"] == 12
+
+
+def test_prospect_jamais_fouille_sans_accord(sans_reseau):
+    c = client()
+    f = {"nom": "Prospect", "site": "https://prospect.test/"}
+    pid = c.post("/api/plateformes", json=f).json()["id"]
+    preuve = lambda: plateformes.trouver(main.base, pid)["preuve"]  # noqa: E731
+    assert not preuve()                                              # même ajouté par le responsable du service
+    c.put(f"/api/plateformes/{pid}", json={**f, "autorise": True})
+    assert preuve()
+    c.put(f"/api/plateformes/{pid}", json=f)
+    assert not preuve()
+    u = client("tri@test.fr", "cinq-girafes-bleues")
+    autre = u.post("/api/plateformes", json={**f, "autorise": True}).json()["id"]
+    assert not plateformes.trouver(main.base, autre)["preuve"]       # case réservée au responsable
+    u.put("/api/compte", json={"entreprise": " Tri  Web ", "contact": "70 00 00 00"})
+    assert u.get("/api/etat").json()["compte"]["entreprise"] == "Tri Web"
+    assert u.get(f"/api/plateformes/{pid}/rapport").status_code == 404
+    c.delete(f"/api/plateformes/{pid}")

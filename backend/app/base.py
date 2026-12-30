@@ -26,7 +26,8 @@ CREATE TABLE IF NOT EXISTS plateformes(
   echeance TEXT DEFAULT '');
 CREATE TABLE IF NOT EXISTS comptes(
   id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT UNIQUE, mdp TEXT, cree INTEGER, verifie INTEGER DEFAULT 0,
-  admin INTEGER DEFAULT 0, alertes INTEGER DEFAULT 1, envoi TEXT DEFAULT '', prenom TEXT DEFAULT '', nom TEXT DEFAULT '');
+  admin INTEGER DEFAULT 0, alertes INTEGER DEFAULT 1, envoi TEXT DEFAULT '', prenom TEXT DEFAULT '', nom TEXT DEFAULT '',
+  entreprise TEXT DEFAULT '', contact TEXT DEFAULT '');
 CREATE TABLE IF NOT EXISTS sessions(empreinte TEXT PRIMARY KEY, compte INTEGER, expire INTEGER);
 CREATE TABLE IF NOT EXISTS liens(empreinte TEXT PRIMARY KEY, email TEXT, expire INTEGER);
 CREATE TABLE IF NOT EXISTS visites(jour TEXT, plateforme TEXT, empreinte TEXT, PRIMARY KEY(jour, plateforme, empreinte));
@@ -55,7 +56,7 @@ class Base:
         for colonne in ajouts.keys() - presentes:  # bases créées avant le connecteur ou avant les comptes
             self.cx.execute(f"ALTER TABLE plateformes ADD COLUMN {colonne} {ajouts[colonne]}")
         presentes = {r["name"] for r in self.cx.execute("PRAGMA table_info(comptes)")}
-        for colonne in {"prenom", "nom"} - presentes:
+        for colonne in {"prenom", "nom", "entreprise", "contact"} - presentes:
             self.cx.execute(f"ALTER TABLE comptes ADD COLUMN {colonne} TEXT DEFAULT ''")
         self.cx.execute("CREATE INDEX IF NOT EXISTS i_proprietaire ON plateformes(proprietaire)")
 

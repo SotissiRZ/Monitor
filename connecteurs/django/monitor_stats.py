@@ -13,12 +13,13 @@ from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from django.core.exceptions import FieldDoesNotExist
-from django.db.models import Count, Q
+from django.db.models import Count, Max, Q
 from django.db.models.functions import TruncDate
 from django.http import Http404, JsonResponse
 from django.utils import timezone
 from django.views.decorators.http import require_GET
 
+DELAI = timedelta(minutes=15)  # un paiement plus récent est peut-être encore en cours
 PERIODES = {"h24": timedelta(days=1), "j7": timedelta(days=7), "j30": timedelta(days=30)}
 
 
@@ -34,6 +35,30 @@ def _champ(modele, *noms):
 
 def _depuis(champ, maintenant):
     return {cle: Count("pk", filter=Q(**{f"{champ}__gte": maintenant - d})) for cle, d in PERIODES.items()}
+
+
+def _paiements(maintenant):
+    """Réussites et essais, sans montant ni client. La date utilisée est celle de l'essai : toujours remplie, elle."""
+    r = getattr(settings, "MONITOR_PAIEMENTS", None)
+    if not r:
+        return None
+    date, reussi = r["date"], Q(**{f"{r['statut']}__in": r["reussis"]})
+    essais = apps.get_model(r["modele"])._default_manager.all()
+    if r.get("exclure"):
+        essais = essais.exclude(**r["exclure"])
+    dernier = essais.filter(reussi).aggregate(d=Max(date))["d"]
+    if not dernier:
+        return None  # aucune vente à ce jour : rien à comparer
+    fin, silence = maintenant - DELAI, maintenant - dernier
+    entre = lambda a, b: Q(**{f"{date}__gt": a, f"{date}__lte": b})  # noqa: E731
+    mois = essais.filter(entre(dernier - timedelta(days=28), dernier))
+    # Réussites pendant les mêmes heures, chacune des 4 semaines précédentes.
+    debut = max(dernier, maintenant - timedelta(days=1))
+    semaines = [essais.filter(reussi & entre(debut - timedelta(weeks=n), fin - timedelta(weeks=n))).count() if debut < fin else 0 for n in range(1, 5)]
+    return {"dernier": int(dernier.timestamp()), "silence": int(silence.total_seconds()),
+            "clients_sans_succes": essais.filter(entre(dernier, fin)).aggregate(n=Count(r["client"], distinct=True))["n"],
+            "essais": mois.count(), "reussis": mois.filter(reussi).count(), "semaines": semaines,
+            **essais.filter(reussi).aggregate(**_depuis(date, maintenant))}
 
 
 def _calculer():
@@ -64,7 +89,7 @@ def _calculer():
         activite.append({"nom": nom, "total": modele._default_manager.count(),
                          **(modele._default_manager.aggregate(**_depuis(champ, maintenant)) if champ else {})})
     admins = Q(is_superuser=True) | Q(is_staff=True) if _champ(User, "is_staff") else Q(is_superuser=True)
-    return {"utilisateurs": utilisateurs, "activite": activite, "django": django.get_version(),
+    return {"utilisateurs": utilisateurs, "activite": activite, "paiements": _paiements(maintenant), "django": django.get_version(),
             "administrateurs": User._default_manager.filter(admins, is_active=True).count()}
 
 

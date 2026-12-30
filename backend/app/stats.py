@@ -38,10 +38,23 @@ class Activite(BaseModel):
     total: int = Field(ge=0)
 
 
+class Paiements(BaseModel):
+    dernier: int = Field(ge=0)               # date du dernier paiement réussi
+    silence: int = Field(ge=0)               # secondes écoulées depuis, au moment du relevé
+    clients_sans_succes: int = Field(ge=0)   # clients distincts ayant essayé depuis
+    essais: int = Field(ge=0)                # sur les 28 jours avant ce dernier paiement
+    reussis: int = Field(ge=0)
+    semaines: list[int] = Field(min_length=4, max_length=4)  # réussites aux mêmes heures, 4 semaines passées
+    h24: int = Field(0, ge=0)
+    j7: int = Field(0, ge=0)
+    j30: int = Field(0, ge=0)
+
+
 class Releve(BaseModel):
     """Tout champ inattendu est ignoré : une donnée personnelle envoyée par erreur ne sera pas stockée."""
     utilisateurs: Utilisateurs
     activite: list[Activite] = Field([], max_length=12)
+    paiements: Paiements | None = None
     administrateurs: int | None = Field(None, ge=0)
     django: str = Field("", max_length=20, pattern=r"^[\w.]*$")
 

@@ -111,6 +111,7 @@ En option, pour chaque site : l'adresse de santé de son API, un texte qui doit 
 | 🔴 Critique | Attaque sur les comptes | 50 échecs de connexion en 15 min |
 | 🔴 Critique | Disque presque plein | 95 % |
 | 🔴 Critique | Certificat ou domaine sur le point d'expirer | 3 jours / 7 jours |
+| 🔴 Critique | Des clients essaient de payer, aucun n'y arrive | Série d'échecs qui n'arriverait par hasard que moins d'une fois en dix mois, d'après le taux de réussite du site |
 | 🟠 Haute | Page importante en panne alors que le site répond | 2 contrôles ratés de suite |
 | 🟠 Haute | Tâche automatique en échec ou silencieuse | Dès l'échec, ou période dépassée : +30 min (heure), +3 h (jour), +1 j (semaine), +2 j (mois) |
 | 🟠 Haute | Nouveau compte administrateur | Dès détection |
@@ -125,6 +126,7 @@ En option, pour chaque site : l'adresse de santé de son API, un texte qui doit 
 | 🟡 Moyenne | Lenteur | 3 s, ou 2,5 fois la normale, sur 10 min |
 | 🟡 Moyenne | Recherche de failles | 10 chemins sensibles par IP en 15 min |
 | 🟡 Moyenne | Domaine à renouveler | 30 jours |
+| 🟡 Moyenne | Plus aucun paiement | Aux mêmes heures, chacune des 4 dernières semaines en comptait au moins 5 |
 | 🟡 Moyenne | Afflux d'inscriptions | 20 en 24 h, et 5 fois plus que d'habitude |
 | 🟡 Moyenne | Collecte Railway ou connecteur en échec | 3 échecs de suite |
 
@@ -152,6 +154,15 @@ Un menu, toujours visible à gauche (derrière un bouton sur téléphone), mène
 | **Page d'un site** | Disponibilité sur 30 jours, puis quatre onglets : performances, utilisateurs et trafic, sécurité, incidents |
 
 Une pastille rouge dans le menu signale les incidents ouverts et les réglages indispensables manquants.
+
+### Rapport
+
+Chaque site a un rapport d'une page, à enregistrer en PDF, au nom de l'entreprise qui l'envoie :
+
+- **bilan pour un prospect** : note, points à corriger en premier, ce qui est déjà bien ;
+- **suivi pour un client** : temps en ligne, pannes, vitesse, échéances sur 30 jours au plus. La période affichée est celle réellement mesurée.
+
+La recherche de failles n'est jamais lancée sur le site d'un tiers sans son accord : l'administrateur doit le confirmer dans la fiche du site.
 
 ### Courbes
 

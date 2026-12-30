@@ -47,4 +47,5 @@ seuils:
   scans_ip: 10                  # chemins sensibles demandés par une IP sur 15 minutes
   inscriptions_min: 20          # inscriptions en 24 h, et N fois plus que d'habitude
   inscriptions_facteur: 5
+  paiements_habituels: 5         # silence anormal si, aux mêmes heures, chacune des 4 dernières semaines en avait au moins N
   requetes_ip: 3000             # requêtes d'une même IP sur 15 minutes

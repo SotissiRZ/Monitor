@@ -11,7 +11,7 @@ from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
-from . import alertes, cloudflare, comptes, config, courbes, plateformes, railway, securite, sondes, stats, suivis, visites
+from . import alertes, cloudflare, comptes, config, courbes, plateformes, railway, rapport, securite, sondes, stats, suivis, visites
 from .base import Base
 
 logging.getLogger("httpx").setLevel(logging.WARNING)  # une ligne par contrôle noierait les vrais messages
@@ -255,6 +255,8 @@ class Reglages(BaseModel):
     alertes: bool | None = None
     prenom: str | None = Field(None, max_length=100)
     nom: str | None = Field(None, max_length=100)
+    entreprise: str | None = Field(None, max_length=100)  # en tête des rapports remis aux clients
+    contact: str | None = Field(None, max_length=100)
 
 
 class Confirmation(BaseModel):
@@ -374,6 +376,9 @@ def regler_compte(saisie: Reglages, compte: Compte):
     if saisie.prenom is not None or saisie.nom is not None:
         prenom, nom = propre(comptes.identite, saisie.prenom or "", saisie.nom or "")
         base.ecrire("UPDATE comptes SET prenom=?, nom=? WHERE id=?", prenom, nom, compte["id"])
+    for colonne in ("entreprise", "contact"):
+        if (v := getattr(saisie, colonne)) is not None:
+            base.ecrire(f"UPDATE comptes SET {colonne}=? WHERE id=?", " ".join(v.split()), compte["id"])
     if saisie.alertes is not None:
         base.ecrire("UPDATE comptes SET alertes=? WHERE id=?", saisie.alertes, compte["id"])
     return {"ok": True}
@@ -525,7 +530,7 @@ def etat(compte: Compte):
                              t - 30 * 86400, compte["id"]),
         "adresse_publique": config.ADRESSE_PUBLIQUE if config.ADRESSE_PUBLIQUE.startswith("https://") else None,
         "seuils": config.SEUILS, "email": alertes.email_configure(), "sites_max": sites_max(compte),
-        "compte": {**{c: compte[c] for c in ("email", "envoi", "prenom", "nom")}, **{c: bool(compte[c]) for c in ("admin", "verifie", "alertes")}},
+        "compte": {**{c: compte[c] for c in ("email", "envoi", "prenom", "nom", "entreprise", "contact")}, **{c: bool(compte[c]) for c in ("admin", "verifie", "alertes")}},
         "service": {"signe_de_vie": bool(config.env("SIGNE_DE_VIE_URL")), "adresse": config.ADRESSE_PUBLIQUE,
                     "stockage": bool(config.VOLUME) or not config.SUR_RAILWAY,
                     "comptes": base.un("SELECT COUNT(*) FROM comptes"), "sites": base.un("SELECT COUNT(*) FROM plateformes")} if compte["admin"] else None,
@@ -567,6 +572,11 @@ def detail(pid: str, compte: Compte, heures: int = 24):
     }
 
 
+@app.get("/api/plateformes/{pid}/rapport")
+def lire_rapport(pid: str, compte: Compte):
+    return rapport.construire(base, mien(pid, compte))
+
+
 def periode(debut, fin):
     t = int(time.time())
     fin = min(fin, t)
@@ -598,6 +608,7 @@ class Fiche(BaseModel):
     retirer_jeton: bool = False
     stats: str = Field("", max_length=300)      # adresse du connecteur ; vide : débrancher
     cle_stats: str = Field("", max_length=200)  # vide : garder l'actuelle
+    autorise: bool = False                      # responsable du service : le propriétaire accepte la recherche de failles
     forcer: bool = False                        # enregistrer même si le site ne répond pas
 
 

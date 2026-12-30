@@ -11,6 +11,10 @@ const SEUILS = [
   ["Votre site est lent", s => `Plus de ${s.lenteur_ms / 1000} secondes pour répondre, ou ${s.lenteur_facteur} fois plus que d'habitude`.replaceAll(".", ","), "moyenne"],
   ["Votre nom de domaine expire", s => `${s.domaine_jours} jours avant la fin`, "moyenne"],
 ];
+const SEUILS_VENTES = [
+  ["Vos clients n'arrivent plus à payer", () => "Trop d'essais sans succès d'affilée, comparé à d'habitude", "critique"],
+  ["Plus aucun paiement n'arrive", s => `Silence à des heures où il y a toujours eu au moins ${s.paiements_habituels} paiements, 4 semaines de suite`, "moyenne"],
+];
 const SEUILS_TRAFIC = [
   ["Quelqu'un essaie de forcer des comptes", s => `${s.echecs_connexion_ip} connexions ratées depuis une adresse en 15 min`, "haute"],
   ["Des visiteurs voient des erreurs", s => `${s.erreurs_5xx_pct} % des pages en 10 min`, "haute"],
@@ -75,7 +79,7 @@ export function monter(z) {
     sites.replaceChildren(carte(`Mes sites (${d.plateformes.length} sur ${d.sites_max})`, d.plateformes.length ? el("ul", { class: "liste-sites" }, d.plateformes.map(p => el("li", {}, el("span", { class: "identite" }, monogramme(p), el("span", {}, el("strong", {}, p.nom), el("span", { class: "doux" }, p.url.replace(/^https:\/\/|\/$/g, "")))),
       el("button", { "aria-label": `Modifier ${p.nom}`, onclick: () => ouvrirFiche(p) }, icone("crayon"), "Modifier")))) : el("p", { class: "doux" }, "Aucun site pour l'instant."), "", el("button", { onclick: () => ouvrirFiche(null) }, icone("plus"), "Ajouter")));
     quand.replaceChildren(carte("Quand êtes-vous prévenu ?", el("table", { class: "seuils" }, el("thead", {}, el("tr", {}, ["Situation", "À partir de", "Importance"].map((t, i) => el("th", { scope: "col", class: i === 2 ? "n" : null }, t)))),
-      el("tbody", {}, [...SEUILS, ...(d.plateformes.some(p => p.railway) ? SEUILS_TRAFIC : [])].map(([nom, f, g]) => el("tr", {}, el("td", {}, nom), el("td", {}, f(d.seuils)), el("td", { class: "n" }, badge(g, GRAVITES[g]))))))));
+      el("tbody", {}, [...SEUILS, ...(d.plateformes.some(p => p.stats?.paiements) ? SEUILS_VENTES : []), ...(d.plateformes.some(p => p.railway) ? SEUILS_TRAFIC : [])].map(([nom, f, g]) => el("tr", {}, el("td", {}, nom), el("td", {}, f(d.seuils)), el("td", { class: "n" }, badge(g, GRAVITES[g]))))))));
     service.className = "large";
     service.replaceChildren(...(d.service ? [carte("Administration du service", [el("p", { class: "doux" }, `Visible par vous seul. ${pluriel(d.service.comptes, "compte")}, ${pluriel(d.service.sites, "site")} au total.`),
       el("ul", { class: "branchements" }, administration().map(b => el("li", {}, el("span", { class: "ico-carre" }, icone(b.icone)), el("div", {}, el("strong", {}, b.nom), el("span", { class: "doux" }, code(b.texte))), badge(b.ton, LIBELLES[b.ton]))))])] : []));

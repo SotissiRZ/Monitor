@@ -1,7 +1,7 @@
 import { api } from "../api.js";
 import { badge, barreDispo, barres, brancherUtilisateurs, carte, carteAlerte, colonnes, etatCloudflare, historique, indicateur, lienExterne, mesurerVisites, monogramme, nomPays, vide } from "../composants.js";
 import { barreCourbes, heuresAffichees, ouvrirCourbes, rafraichirDirect } from "../courbes.js";
-import { el, ms, pastille, pct, tableau } from "../dom.js";
+import { duree, el, ms, pastille, pct, pluriel, tableau } from "../dom.js";
 import { cible, etat, reelles, situation } from "../etat.js";
 import { ouvrirFiche } from "../fiche.js";
 import { icone } from "../icones.js";
@@ -23,6 +23,17 @@ function utilisateurs(p) {
       tableau(["", "24 h", "7 jours", "30 jours", "Total"], lignes.map(([nom, v]) => [nom, nombre(v.h24), nombre(v.j7), nombre(v.j30), nombre(v.total)])),
       !c && el("p", { class: "doux" }, "Connexions non enregistrées par le site : voir le README du connecteur.")]),
     carte("Inscriptions par jour", colonnes(r.utilisateurs.par_jour, 30, "inscriptions"))];
+}
+
+// Ventes en ligne : le dernier paiement réussi, et ce qui s'est passé depuis.
+function paiements(p) {
+  const v = p.stats?.paiements;
+  if (!v) return [];
+  const bas = Math.min(...v.semaines), haut = Math.max(...v.semaines), n = v.clients_sans_succes;
+  return [carte("Paiements", [
+    el("p", { class: "grand" }, el("b", {}, `Il y a ${duree(Date.now() / 1000 - v.dernier)}`), el("span", { class: "doux" }, " dernier paiement réussi")),
+    tableau(["", "24 h", "7 jours", "30 jours"], [["Paiements réussis", nombre(v.h24), nombre(v.j7), nombre(v.j30)]]),
+    el("p", { class: "doux" }, `${n ? `Depuis, ${pluriel(n, "client a essayé", "clients ont essayé")} sans succès. ` : ""}${haut ? `Aux mêmes heures, les 4 dernières semaines : ${bas === haut ? bas : `de ${bas} à ${haut}`} paiements.` : "Il est normal d'avoir peu de ventes à ces heures."}`)], "large")];
 }
 
 function trafic(p, d, domaine) {
@@ -66,7 +77,7 @@ export function monter(z, pid, onglet = "performances") {
   if (!trouver()) { z.replaceChildren(vide("inconnu", "Ce site n'existe plus", "Choisissez-en un autre dans le menu.")); return () => {}; }
   const onglets = Object.entries(ONGLETS);
   if (!ONGLETS[onglet]) onglet = "performances";
-  const tete = el("div", { class: "entete" }), chiffres = el("div", { class: "indicateurs" }), alertes = el("div", { class: "pile" }), corps = el("div", {}), jours = el("div", {});
+  const tete = el("div", { class: "entete" }), chiffres = el("div", { class: "indicateurs" }), alertes = el("div", { class: "pile" }), corps = el("div", {}), jours = el("div", {}), ventes = el("div", {});
   z.replaceChildren(el("div", { class: "fixe avec-onglets" }, tete,
     el("nav", { class: "onglets", "aria-label": "Rubriques du site" }, onglets.map(([cle, nom]) => el("a", { href: `#/site/${pid}/${cle}`, "aria-current": cle === onglet ? "page" : null }, nom)))), chiffres, alertes, corps);
 
@@ -88,7 +99,7 @@ export function monter(z, pid, onglet = "performances") {
   const majSuivis = onglet === "suivis" && monterSuivis(corps, pid);
   if (onglet === "performances") {
     const graphes = el("div", { class: "grille courbes" });
-    corps.append(jours, barreCourbes(() => {}), graphes);
+    corps.append(ventes, jours, barreCourbes(() => {}), graphes);
     ouvrirCourbes(graphes, pid);
   }
 
@@ -97,7 +108,7 @@ export function monter(z, pid, onglet = "performances") {
     if (!p) { location.hash = "#/"; return; }
     const [ton, texte] = situation(p), s = cible(p, "site"), a = cible(p, "api");
     tete.replaceChildren(el("div", { class: "identite" }, monogramme(p), el("div", {}, el("h1", {}, p.nom, badge(ton, texte)), lienExterne(p.url))),
-      el("div", { class: "groupe" }, el("button", { onclick: () => ouvrirFiche(trouver()) }, icone("crayon"), "Modifier")));
+      el("div", { class: "groupe" }, el("a", { class: "bouton", href: `#/rapport/${pid}` }, icone("telecharger"), "Rapport"), el("button", { onclick: () => ouvrirFiche(trouver()) }, icone("crayon"), "Modifier")));
     chiffres.replaceChildren(...[
       ...[["Vitesse du site", s], ["Vitesse du serveur", a]].filter(x => x[1]).map(([nom, c]) => indicateur(nom, ms(c.dernier?.ok ? c.dernier.ms : null), c.dernier?.ok === 0 ? c.dernier.detail : "pour répondre", c.dernier?.ok === 0 ? "critique" : "")),
       indicateur("En ligne sur 24 h", pct(s.h24.pct), "du temps"),
@@ -106,6 +117,7 @@ export function monter(z, pid, onglet = "performances") {
       ...[["Certificat du cadenas", p.certificat, 14], ["Nom de domaine", p.domaine, 30]].filter(x => x[1] !== null).map(([nom, j, seuil]) => indicateur(nom, `${j} j`, "avant renouvellement", j <= seuil ? "haute" : "")),
       p.date_a_saisir && !p.echeance && indicateur("Nom de domaine", "—", "date à renseigner", "", `#/site/${pid}/suivis`),
       indicateur("Sécurité", p.securite.note === null ? "—" : `${p.securite.note}/100`, "note de protection", tonNote(p.securite.note), `#/site/${pid}/securite`)].filter(Boolean));
+    ventes.replaceChildren(...paiements(p));
     alertes.replaceChildren(...(onglet === "incidents" ? [] : reelles(pid).map(carteAlerte)));
     if (majSuivis) majSuivis(p);
     else if (onglet === "incidents") corps.replaceChildren(el("div", { class: "grille" }, incidents(p)));

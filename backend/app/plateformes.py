@@ -139,13 +139,15 @@ def creer(base, f, compte):
     base.ecrire("INSERT INTO plateformes(id,nom,site,attendu_site,api,attendu_api,jeton,stats,cle_stats,proprietaire,preuve) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                 pid, f.nom, f.site, f.attendu_site, f.api, f.attendu_api, chiffrer(f.jeton.strip()) if f.jeton.strip() else "",
                 f.stats, chiffrer(f.cle_stats.strip()) if f.stats and f.cle_stats.strip() else "",
-                compte["id"], compte["admin"])
+                compte["id"], bool(compte["admin"] and f.autorise))
     return pid
 
 
 def modifier(base, pid, f):
     ancien = trouver(base, pid)
-    if hote(f.site) != hote(ancien["site"]["url"]) and not base.un("SELECT admin FROM comptes WHERE id=?", ancien["proprietaire"]):
+    if base.un("SELECT admin FROM comptes WHERE id=?", ancien["proprietaire"]):
+        base.ecrire("UPDATE plateformes SET preuve=? WHERE id=?", f.autorise, pid)
+    elif hote(f.site) != hote(ancien["site"]["url"]):
         base.ecrire("UPDATE plateformes SET preuve=0 WHERE id=?", pid)  # un autre domaine : à prouver de nouveau
     if hote(f.site) != hote(ancien["site"]["url"]):
         base.ecrire("UPDATE plateformes SET echeance='' WHERE id=?", pid)

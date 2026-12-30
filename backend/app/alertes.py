@@ -172,6 +172,32 @@ def _utilisateurs(base):
             ) if i["h24"] >= SEUILS["inscriptions_min"] and i["h24"] >= SEUILS["inscriptions_facteur"] * habituel else None
 
 
+def _paiements(base):
+    """Deux signes, comparés aux habitudes du site : des clients essaient sans succès, ou plus rien n'arrive."""
+    for p in plateformes.lister(base):
+        pid = p["id"]
+        v = (base.etat(f"stats:{pid}") or {}).get("paiements")
+        if not p["stats"] or not v or base.etat(f"source_stats:{pid}", {"echecs": 0})["echecs"]:
+            continue
+        cle, n, depuis = f"paiements:{pid}", v["clients_sans_succes"], duree(v["silence"])
+        # Des clients renoncent chaque jour. On n'alerte que si une telle série d'échecs
+        # arriverait par hasard moins d'une fois en dix mois (0,1 fois en 28 jours).
+        reussite = (v["reussis"] + 1) / (v["essais"] + 2)
+        echecs = n >= 3 and max(v["essais"], 10) * (1 - reussite) ** n <= 0.1
+        if echecs or min(v["semaines"]) >= SEUILS["paiements_habituels"]:
+            base.poser(cle, v["dernier"])
+            bas, haut = min(v["semaines"]), max(v["semaines"])
+            yield cle, anomalie(
+                p, "critique", "les paiements ne passent plus", f"{n} clients ont essayé de payer depuis {depuis}, aucun n'a réussi",
+                "Faites vous-même un petit achat pour vérifier. S'il échoue, contactez votre prestataire de paiement et prévenez vos clients.",
+            ) if echecs else anomalie(
+                p, "moyenne", "aucun paiement reçu, c'est inhabituel",
+                f"Rien depuis {depuis}. Aux mêmes heures, les 4 dernières semaines : {f'de {bas} à {haut}' if haut > bas else bas} paiements",
+                "C'est peut-être normal, par exemple après la fin d'une grosse vente. Dans le doute, faites un petit achat pour vérifier.")
+        elif v["dernier"] > base.etat(cle, 0):
+            yield cle, None  # seul un nouveau paiement réussi prouve que tout est rentré dans l'ordre
+
+
 def _railway(base, mem, maintenant):
     for p in plateformes.lister(base):
         pid = p["id"]
@@ -242,6 +268,7 @@ def evaluer(base, mem, maintenant=None):
     yield from _hygiene(base)
     yield from _railway(base, mem, maintenant)
     yield from _utilisateurs(base)
+    yield from _paiements(base)
 
 
 def appliquer(base, resultats, maintenant=None):
@@ -262,8 +289,8 @@ def appliquer(base, resultats, maintenant=None):
             pire = NIVEAUX[a["gravite"]] > NIVEAUX[o["gravite"]]
             rappel = a["gravite"] == "critique" and not o["acquittee"] and o["envoyee"] and maintenant - o["envoyee"] >= RAPPEL
             base.ecrire(
-                "UPDATE alertes SET gravite=?, titre=?, detail=?, a_envoyer=?, acquittee=? WHERE id=?",
-                a["gravite"], a["titre"], a["detail"],
+                "UPDATE alertes SET gravite=?, titre=?, detail=?, action=?, a_envoyer=?, acquittee=? WHERE id=?",
+                a["gravite"], a["titre"], a["detail"], a["action"],
                 "debut" if pire else "rappel" if rappel else o["a_envoyer"], 0 if pire else o["acquittee"], o["id"])
         elif o:
             # Ne prévenir du retour à la normale que si l'ouverture a bien été envoyée.

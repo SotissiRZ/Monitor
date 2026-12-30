@@ -17,6 +17,15 @@ Donne à Monitor le nombre d'utilisateurs, d'inscriptions, de connexions et l'ac
 | ZinaFast | `backend/config/` | `{"Rendez-vous": "appointments.Appointment", "Commandes": "orders.Order", "Salons": "salons.Salon"}` |
 | SiraGo | `backend/config/` | `{"Courses": "rides.Ride", "Chauffeurs": "drivers.DriverProfile"}` |
 
+   Pour être prévenu quand les paiements s'arrêtent, ajouter `MONITOR_PAIEMENTS`. Exemple de Ticket Roogo :
+   ```python
+   MONITOR_PAIEMENTS = {
+       "modele": "payments.Payment", "date": "initiated_at", "statut": "status", "reussis": ["succeeded", "refunded"],
+       "client": "order__buyer", "exclure": {"gateway": "simulation"},
+   }
+   ```
+   `date` est la date de l'essai de paiement. `exclure` est facultatif. Aucun montant n'est transmis.
+
 4. Créer une clé avec `python -c "import secrets; print(secrets.token_urlsafe(32))"` et l'ajouter au service backend du site sous le nom `MONITOR_CLE`. Une clé différente par site.
 5. Déployer, puis dans Monitor : « Modifier » le site, Options avancées, saisir l'adresse `https://api.…/api/monitor/stats/` et la clé.
 

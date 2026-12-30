@@ -40,6 +40,7 @@ Garder **une seule instance** du backend : deux enverraient les alertes en doubl
 | Signe de vie | healthchecks.io : période 1 min, délai de grâce 5 min, copier l'URL de ping |
 | Utilisateurs | Installer le connecteur sur chaque site : [connecteurs/django](connecteurs/django/README.md) |
 | Visiteurs, sans toucher au site | Onglet « Visiteurs » du site : connecter Cloudflare avec une clé en lecture seule. Les étapes s'adaptent si le domaine est géré ailleurs |
+| Rapport d'une page (PDF) | Bouton « Rapport » du site : bilan pour un prospect ou suivi pour un client, au nom de votre entreprise |
 | Pages importantes | Onglet « Pages et tâches » du site : un nom et une adresse (`/connexion` suffit), 10 au maximum |
 | Sauvegardes et tâches automatiques | Même onglet : ajouter la tâche, puis ouvrir son adresse secrète à chaque réussite (`… && curl -fsS -m 10 --retry 3 <adresse>`), ou `<adresse>/echec`. Demande un Monitor en ligne |
 | Date d'un domaine introuvable (`.bf`) | Même onglet |

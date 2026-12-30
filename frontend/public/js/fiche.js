@@ -28,6 +28,8 @@ export function ouvrirFiche(p) {
   $("f-erreur").textContent = "";
   $("f-options").open = Boolean(a || s?.attendu && !etat.donnees.compte.admin);
   $("f-connecteur").hidden = !etat.donnees.compte.admin && !stats;
+  $("f-autorise-ligne").hidden = !etat.donnees.compte.admin;
+  $("f-autorise").checked = Boolean(p?.preuve);
   $("dialogue").showModal();
 }
 
@@ -54,7 +56,7 @@ function enregistrer(forcer) {
   const corps = {
     nom: $("f-nom").value, site: $("f-site").value, attendu_site: $("f-attendu-site").value,
     api: $("f-api").value, attendu_api: $("f-attendu-api").value,
-    jeton: $("f-jeton").value, retirer_jeton: $("f-retirer").checked, forcer,
+    jeton: $("f-jeton").value, retirer_jeton: $("f-retirer").checked, forcer, autorise: $("f-autorise").checked,
     stats: $("f-stats").value, cle_stats: $("f-cle-stats").value,
   };
   return executer(() => envoyer(site ? "PUT" : "POST", `/api/plateformes${site ? `/${site.id}` : ""}`, corps), "Vérification…");

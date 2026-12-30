@@ -11,6 +11,7 @@ import { monter as apercu } from "./pages/apercu.js";
 import { bienvenue } from "./pages/bienvenue.js";
 import { monter as audience } from "./pages/audience.js";
 import { monter as incidents } from "./pages/incidents.js";
+import { monter as rapport } from "./pages/rapport.js";
 import { monter as reglages } from "./pages/reglages.js";
 import { monter as securite } from "./pages/securite.js";
 import { monter as site } from "./pages/site.js";
@@ -33,13 +34,13 @@ function rendreMenu() {
   $("menu-pages").replaceChildren(...[lien(""), lien("audience"), lien("incidents", pb), lien("securite"), lien("reglages", aFaire)].filter(Boolean));
   $("menu-sites").replaceChildren(...etat.donnees.plateformes.map(p => {
     const [ton, texte] = situation(p), s = cible(p, "site").dernier;
-    return el("a", { href: `#/site/${p.id}`, "aria-current": page === "site" && pid === p.id ? "page" : null },
+    return el("a", { href: `#/site/${p.id}`, "aria-current": ["site", "rapport"].includes(page) && pid === p.id ? "page" : null },
       el("i", { class: `voyant ${ton}`, role: "img", "aria-label": texte, title: texte }), el("span", {}, p.nom), el("span", { class: "doux" }, s?.ok ? ms(s.ms) : ""));
   }));
-  $("mobile-titre").textContent = page === "site" ? etat.donnees.plateformes.find(p => p.id === pid)?.nom || "Monitor" : (PAGES[page] || PAGES[""])[0];
+  $("mobile-titre").textContent = ["site", "rapport"].includes(page) ? etat.donnees.plateformes.find(p => p.id === pid)?.nom || "Monitor" : (PAGES[page] || PAGES[""])[0];
   const [ton, titre] = verdict();
   $("mobile-etat").replaceChildren(badge(ton, titre));
-  document.title = `${pb ? `(${pb}) ` : ""}Monitor`;
+  if (page !== "rapport") document.title = `${pb ? `(${pb}) ` : ""}Monitor`;
 }
 
 function rendreDirect() {
@@ -52,13 +53,13 @@ function rendreDirect() {
 function naviguer() {
   if (!etat.donnees) return;
   // Adresse d'un site supprimé ou d'un autre compte (après « Quitter » puis une inscription) : retour à l'accueil.
-  if (route()[0] === "site" && !etat.donnees.plateformes.some(p => p.id === route()[1])) history.replaceState(null, "", "#/");
+  if (["site", "rapport"].includes(route()[0]) && !etat.donnees.plateformes.some(p => p.id === route()[1])) history.replaceState(null, "", "#/");
   const [page, ...reste] = route();
   fermerCourbes();
   menu(false);
   const zone = el("div", { class: "page" });
   $("contenu").replaceChildren(zone);
-  maj = !etat.donnees.plateformes.length && page !== "reglages" ? bienvenue(zone) : page === "site" ? site(zone, ...reste) : (PAGES[page] || PAGES[""])[2](zone);
+  maj = !etat.donnees.plateformes.length && page !== "reglages" ? bienvenue(zone) : page === "site" ? site(zone, ...reste) : page === "rapport" ? rapport(zone, ...reste) : (PAGES[page] || PAGES[""])[2](zone);
   maj(true);
   rendreMenu();
 }
