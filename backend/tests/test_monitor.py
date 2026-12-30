@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 import time
 from datetime import datetime, UTC
@@ -7,6 +8,7 @@ os.environ.update(MOT_DE_PASSE="mot-de-passe-de-test")
 import tempfile
 os.environ["DONNEES"] = tempfile.mkdtemp()
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -142,15 +144,16 @@ def test_collecte_railway_complete(base, monkeypatch):
 
 def test_notification_reessayee_puis_vidée(base, monkeypatch):
     mesure(base, T - 60, 0); mesure(base, T, 0); passe(base)
-    envois, reponses = [], [False, True]
+    envois, reponses = [], ["panne Brevo", ""]
 
     async def faux(sujet, texte):
         envois.append(texte)
         return reponses.pop(0)
     monkeypatch.setattr(alertes, "envoyer", faux)
-    monkeypatch.setattr(alertes, "canaux", lambda: {"telegram": True})
+    monkeypatch.setattr(alertes, "email_configure", lambda: True)
     for _ in range(3):
         asyncio.run(alertes.notifier(base, T))
+    assert base.etat("envoi") == ""
     assert len(envois) == 2 and "CRITIQUE" in envois[0] and "À faire" not in envois[0] and "➡️" in envois[0]
 
 
@@ -264,3 +267,22 @@ def test_api_courbes():
     assert c.get(url, params={"debut": T - 3600, "fin": T}).json()["graphes"][0]["id"] == "reponse"
     assert c.get(url, params={"debut": T - 10, "fin": T}).status_code == 422
     assert c.get("/api/plateformes/inconnue/courbes", params={"debut": T - 3600, "fin": T}).status_code == 404
+
+
+def test_envoi_brevo(monkeypatch):
+    for nom, v in (("BREVO_API_KEY", "xkeysib-test"), ("ALERTE_EMAIL_DE", "alertes@zsr.test"), ("ALERTE_EMAIL_A", "a@zsr.test, b@zsr.test,")):
+        monkeypatch.setenv(nom, v)
+    recues, reponse = [], httpx.Response(201, json={"messageId": "1"})
+    vrai = httpx.AsyncClient
+
+    def repondre(requete):
+        recues.append(requete)
+        return reponse
+    monkeypatch.setattr(alertes.httpx, "AsyncClient", lambda **kw: vrai(transport=httpx.MockTransport(repondre), **kw))
+    assert alertes.email_configure() and asyncio.run(alertes.envoyer("Sujet", "<b>chemin</b>")) == ""
+    corps = json.loads(recues[0].content)
+    assert recues[0].headers["api-key"] == "xkeysib-test" and str(recues[0].url) == "https://api.brevo.com/v3/smtp/email"
+    assert corps["to"] == [{"email": "a@zsr.test"}, {"email": "b@zsr.test"}] and "<b>" not in corps["htmlContent"]
+    reponse = httpx.Response(401, json={"message": "Key not found"})
+    erreur = asyncio.run(alertes.envoyer("Sujet", "x"))
+    assert "Key not found" in erreur and "xkeysib" not in erreur

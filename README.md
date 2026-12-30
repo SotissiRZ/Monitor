@@ -34,7 +34,7 @@ Garder **une seule instance** du backend : deux enverraient les alertes en doubl
 
 | À brancher | Comment |
 |---|---|
-| Telegram | Créer un bot avec @BotFather, lui envoyer un message, lire `chat.id` sur `https://api.telegram.org/bot<JETON>/getUpdates` |
+| E-mail (Brevo) | Valider l'expéditeur dans Brevo, créer une clé API (`xkeysib-…`, pas la clé SMTP), remplir `BREVO_API_KEY`, `ALERTE_EMAIL_DE` et `ALERTE_EMAIL_A`, relancer, puis « Tester les alertes » |
 | Signe de vie | healthchecks.io : période 1 min, délai de grâce 5 min, copier l'URL de ping |
 | Données Railway | Dans chaque projet Railway : Settings > Tokens, environnement production. Le saisir dans « Modifier », sur la carte du site |
 

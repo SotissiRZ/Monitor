@@ -97,7 +97,8 @@ async function rendreTableaux(p, z) {
 
 function rendreBranchements() {
   const b = donnees.branchements, reste = [];
-  if (!b.telegram && !b.email) reste.push(["critique", "Aucune alerte ne peut vous parvenir", "Renseignez TELEGRAM_BOT_TOKEN et TELEGRAM_CHAT_ID."]);
+  if (!b.email) reste.push(["critique", "Aucune alerte ne peut vous parvenir", "Renseignez BREVO_API_KEY, ALERTE_EMAIL_DE et ALERTE_EMAIL_A."]);
+  else if (b.envoi) reste.push(["critique", "Le dernier e-mail d'alerte n'est pas parti", b.envoi]);
   if (!b.stockage) reste.push(["critique", "Historique effacé à chaque déploiement", "Railway : ajoutez un volume monté sur /data."]);
   if (!b.signe_de_vie) reste.push(["moyenne", "Personne ne surveille le moniteur", "Créez un contrôle sur healthchecks.io et renseignez SIGNE_DE_VIE_URL."]);
   const sans = donnees.plateformes.filter(p => !p.railway).map(p => p.nom);

@@ -201,45 +201,49 @@ def message(a):
     return f"{tete} — {a['titre']}\n{a['detail']}\n➡️ {a['action']}"
 
 
-def canaux():
-    return {
-        "telegram": bool(env("TELEGRAM_BOT_TOKEN") and env("TELEGRAM_CHAT_ID")),
-        "email": bool(env("RESEND_API_KEY") and env("ALERTE_EMAIL_A") and env("ALERTE_EMAIL_DE")),
-    }
+def destinataires():
+    return [a.strip() for a in env("ALERTE_EMAIL_A").split(",") if a.strip()]
+
+
+def email_configure():
+    return bool(env("BREVO_API_KEY") and env("ALERTE_EMAIL_DE") and destinataires())
 
 
 async def envoyer(sujet, texte):
-    """Vrai si au moins un canal a accepté le message. Les erreurs ne citent jamais l'URL : elle contient le jeton."""
-    actifs, reussi = canaux(), False
-    async with httpx.AsyncClient(timeout=15) as c:
-        envois = []
-        if actifs["telegram"]:
-            envois.append(("telegram", f"https://api.telegram.org/bot{env('TELEGRAM_BOT_TOKEN')}/sendMessage", {
-                "json": {"chat_id": env("TELEGRAM_CHAT_ID"), "text": texte[:4000], "disable_web_page_preview": True}}))
-        if actifs["email"]:
-            envois.append(("email", "https://api.resend.com/emails", {
-                "headers": {"Authorization": f"Bearer {env('RESEND_API_KEY')}"},
-                "json": {"from": env("ALERTE_EMAIL_DE"), "to": [env("ALERTE_EMAIL_A")], "subject": sujet[:150],
-                         "html": f"<pre style='font:14px sans-serif;white-space:pre-wrap'>{html.escape(texte)}</pre>"}}))
-        for nom, url, args in envois:
-            try:
-                r = await c.post(url, **args)
-                reussi |= r.is_success
-                if not r.is_success:
-                    print(f"[alerte] {nom} refuse le message : HTTP {r.status_code}", flush=True)
-            except httpx.HTTPError as e:
-                print(f"[alerte] {nom} injoignable : {type(e).__name__}", flush=True)
-    return reussi
+    """Envoie par Brevo. Rend une chaîne vide si le message est accepté, sinon la raison du refus."""
+    corps = {
+        "sender": {"name": "ZSR Monitor", "email": env("ALERTE_EMAIL_DE")},
+        "to": [{"email": a} for a in destinataires()],
+        "subject": sujet[:150],
+        "textContent": texte,
+        "htmlContent": f"<div style='font:15px/1.5 sans-serif;white-space:pre-wrap'>{html.escape(texte)}</div>",
+    }
+    try:
+        async with httpx.AsyncClient(timeout=15) as c:
+            r = await c.post("https://api.brevo.com/v3/smtp/email", headers={"api-key": env("BREVO_API_KEY")}, json=corps)
+        if r.is_success:
+            return ""
+        raison = f"Brevo refuse l'envoi (HTTP {r.status_code}) : {str(r.json().get('message', ''))[:200]}"
+    except httpx.HTTPError as e:
+        raison = f"Brevo est injoignable ({type(e).__name__})"
+    except (ValueError, AttributeError):
+        raison = f"Brevo refuse l'envoi (HTTP {r.status_code})"
+    print(f"[alerte] {raison}", flush=True)
+    return raison
 
 
 async def notifier(base, maintenant=None):
-    """Envoie en un seul message tout ce qui attend. En cas d'échec, nouvel essai au cycle suivant."""
+    """Envoie en un seul e-mail tout ce qui attend. En cas d'échec, nouvel essai au cycle suivant."""
     maintenant = maintenant or int(time.time())
     attente = base.lire("SELECT * FROM alertes WHERE a_envoyer<>'' ORDER BY debut")
-    if not attente or not any(canaux().values()):
+    if not attente or not email_configure():
         return
-    attente.sort(key=lambda a: -NIVEAUX[a["gravite"]])
-    sujet = attente[0]["titre"] if len(attente) == 1 else f"{len(attente)} alertes ZSR-TechNum"
-    if await envoyer(sujet, "\n\n".join(message(a) for a in attente)):
+    attente.sort(key=lambda a: (a["a_envoyer"] == "fin", -NIVEAUX[a["gravite"]]))
+    premiere = attente[0]
+    etat = "RÉTABLI" if premiere["a_envoyer"] == "fin" else premiere["gravite"].upper()
+    sujet = f"[{etat}] {premiere['titre']}" + (f" (+{len(attente) - 1})" if len(attente) > 1 else "")
+    erreur = await envoyer(sujet, "\n\n".join(message(a) for a in attente))
+    base.poser("envoi", erreur)
+    if not erreur:
         for a in attente:
             base.ecrire("UPDATE alertes SET a_envoyer='', envoyee=? WHERE id=?", maintenant, a["id"])

@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 from . import alertes, config, courbes, plateformes, railway, sondes
 from .base import Base
 
-logging.getLogger("httpx").setLevel(logging.WARNING)  # ses journaux contiendraient le jeton Telegram
+logging.getLogger("httpx").setLevel(logging.WARNING)  # une ligne par contrôle noierait les vrais messages
 MOT_DE_PASSE = config.env("MOT_DE_PASSE")
 if len(MOT_DE_PASSE) < 12:
     raise SystemExit("MOT_DE_PASSE absent ou trop court : 12 caractères minimum (voir .env.example).")
@@ -234,7 +234,7 @@ def etat():
         "maintenant": t, "dernier_cycle": int(marche["cycle"]), "internet": marche["internet"], "plateformes": fiches,
         "alertes": base.lire("SELECT * FROM alertes WHERE fin IS NULL ORDER BY debut DESC"),
         "journal": base.lire("SELECT * FROM alertes WHERE fin IS NOT NULL AND debut>? ORDER BY debut DESC LIMIT 50", t - 30 * 86400),
-        "branchements": {**alertes.canaux(), "signe_de_vie": bool(config.env("SIGNE_DE_VIE_URL")),
+        "branchements": {"email": alertes.email_configure(), "envoi": base.etat("envoi", ""), "signe_de_vie": bool(config.env("SIGNE_DE_VIE_URL")),
                          "stockage": bool(config.VOLUME) or not config.SUR_RAILWAY},
     }
 
@@ -361,8 +361,10 @@ def acquitter(aid: int):
 
 @app.post("/api/test-alerte", dependencies=[Depends(connecte)])
 async def test_alerte():
-    if not any(alertes.canaux().values()):
-        raise HTTPException(409, "Aucun canal configuré : renseignez Telegram ou l'e-mail.")
-    if not await alertes.envoyer("Test ZSR Monitor", "🔔 Test ZSR Monitor : les alertes arrivent bien."):
-        raise HTTPException(502, "Envoi refusé : vérifiez le jeton et l'identifiant du destinataire.")
+    if not alertes.email_configure():
+        raise HTTPException(409, "E-mail non configuré : renseignez BREVO_API_KEY, ALERTE_EMAIL_DE et ALERTE_EMAIL_A.")
+    erreur = await alertes.envoyer("[TEST] ZSR Monitor", "🔔 Ceci est un test : les alertes de ZSR Monitor arrivent bien.")
+    base.poser("envoi", erreur)
+    if erreur:
+        raise HTTPException(502, erreur)
     return {"ok": True}

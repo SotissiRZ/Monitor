@@ -10,7 +10,7 @@ ZSR Monitor répond à trois questions, dans cet ordre :
 2. **Sinon, que faut-il faire ?** Chaque alerte indique le problème, sa gravité et l'action à mener.
 3. **Comment évoluent mes plateformes ?** Performances, visiteurs, ressources et sécurité, plateforme par plateforme.
 
-Le tableau de bord est en ligne, protégé par mot de passe. Les alertes arrivent sur Telegram ou par e-mail, sans avoir à le consulter.
+Le tableau de bord est en ligne, protégé par mot de passe. Les alertes arrivent par e-mail, envoyées avec Brevo, sans avoir à le consulter.
 
 | Plateforme | Site | API contrôlée |
 |---|---|---|
@@ -42,7 +42,7 @@ En option, pour chaque site : l'adresse de santé de son API, un texte qui doit 
  Navigateur ──HTTPS + mot de passe──> FRONTEND (Caddy : interface)
                                           │ réseau privé Railway
                                           v
- Telegram / e-mail <──alertes──────── BACKEND (Python : contrôles, règles, API) ── volume (SQLite)
+ E-mail (Brevo)    <──alertes──────── BACKEND (Python : contrôles, règles, API) ── volume (SQLite)
  healthchecks.io   <──signe de vie──      │
                                           ├──> sites et API, chaque minute
                                           ├──> API Railway, toutes les 5 minutes
@@ -100,7 +100,7 @@ En option, pour chaque site : l'adresse de santé de son API, un texte qui doit 
 
 Règles d'envoi :
 
-- **Un problème, un message**, puis un message de rétablissement avec la durée. Plusieurs alertes simultanées sont regroupées.
+- **Un problème, un e-mail**, puis un message de rétablissement avec la durée. Plusieurs alertes simultanées sont regroupées.
 - **Rappel toutes les heures** pour une alerte critique, jusqu'à un clic sur « Je m'en occupe ».
 - **Second essai avant de compter un échec**, et contrôle de la connexion du moniteur, pour éviter les fausses alertes.
 - **Pas de faux rétablissement** : sans donnée récente, l'alerte reste ouverte.
@@ -147,7 +147,7 @@ L'écran s'adapte au téléphone et au mode sombre. Une couleur est toujours acc
 | Étape | Travail | Terminé quand |
 |---|---|---|
 | 1. Mise en ligne | Déployer les deux services, ajouter le volume | Les trois plateformes affichent leur état |
-| 2. Alertes | Créer le bot Telegram et le contrôle healthchecks.io | Le test arrive ; l'arrêt volontaire du backend déclenche une alerte externe |
+| 2. Alertes | Configurer Brevo et le contrôle healthchecks.io | Le test arrive ; l'arrêt volontaire du backend déclenche une alerte externe |
 | 3. Données Railway | Saisir le jeton de projet de chaque site dans « Modifier » | Ressources, requêtes et visiteurs s'affichent |
 | 4. Corrections sur les plateformes | Voir la liste ci-dessous | Plus aucun conseil affiché |
 | 5. Pare-feu | Activer le proxy Cloudflare, un domaine à la fois | La mention « Pare-feu Cloudflare non actif » disparaît |
