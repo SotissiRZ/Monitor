@@ -5,10 +5,11 @@ import { duree, el, ms, pastille, pct, pluriel, tableau } from "../dom.js";
 import { cible, etat, reelles, situation } from "../etat.js";
 import { ouvrirFiche } from "../fiche.js";
 import { icone } from "../icones.js";
+import { monterAnalyse } from "./analyse.js";
 import { ficheSecurite, preuve, tonNote } from "./securite.js";
 import { monterSuivis } from "./suivis.js";
 
-const ONGLETS = { performances: "Fonctionnement", suivis: "Pages et tâches", trafic: "Visiteurs", securite: "Sécurité", incidents: "Incidents" };
+const ONGLETS = { performances: "Fonctionnement", analyse: "Analyse", suivis: "Pages et tâches", trafic: "Visiteurs", securite: "Sécurité", incidents: "Incidents" };
 const nombre = v => v === null || v === undefined ? "—" : Math.round(v).toLocaleString("fr-FR");
 
 function utilisateurs(p) {
@@ -96,6 +97,8 @@ export function monter(z, pid, onglet = "performances") {
     }))));
   }
 
+  chiffres.hidden = onglet === "analyse";   // l'analyse a ses propres chiffres
+  const majAnalyse = onglet === "analyse" && monterAnalyse(corps, pid, trouver);
   const majSuivis = onglet === "suivis" && monterSuivis(corps, pid);
   if (onglet === "performances") {
     const graphes = el("div", { class: "grille courbes" });
@@ -107,7 +110,7 @@ export function monter(z, pid, onglet = "performances") {
     const p = trouver();
     if (!p) { location.hash = "#/"; return; }
     const [ton, texte] = situation(p), s = cible(p, "site"), a = cible(p, "api");
-    tete.replaceChildren(el("div", { class: "identite" }, monogramme(p), el("div", {}, el("h1", {}, p.nom, badge(ton, texte)), lienExterne(p.url))),
+    tete.replaceChildren(el("div", { class: "identite" }, monogramme(p), el("h1", {}, p.nom), lienExterne(p.url), badge(ton, texte)),
       el("div", { class: "groupe" }, el("a", { class: "bouton", href: `#/rapport/${pid}` }, icone("telecharger"), "Rapport"), el("button", { onclick: () => ouvrirFiche(trouver()) }, icone("crayon"), "Modifier")));
     chiffres.replaceChildren(...[
       ...[["Vitesse du site", s], ["Vitesse du serveur", a]].filter(x => x[1]).map(([nom, c]) => indicateur(nom, ms(c.dernier?.ok ? c.dernier.ms : null), c.dernier?.ok === 0 ? c.dernier.detail : "pour répondre", c.dernier?.ok === 0 ? "critique" : "")),
@@ -119,7 +122,8 @@ export function monter(z, pid, onglet = "performances") {
       indicateur("Sécurité", p.securite.note === null ? "—" : `${p.securite.note}/100`, "note de protection", tonNote(p.securite.note), `#/site/${pid}/securite`)].filter(Boolean));
     ventes.replaceChildren(...paiements(p));
     alertes.replaceChildren(...(onglet === "incidents" ? [] : reelles(pid).map(carteAlerte)));
-    if (majSuivis) majSuivis(p);
+    if (majAnalyse) majAnalyse(premiere);
+    else if (majSuivis) majSuivis(p);
     else if (onglet === "incidents") corps.replaceChildren(el("div", { class: "grille" }, incidents(p)));
     else charger().catch(() => {});   // le menu signale déjà une perte de connexion
     if (!premiere && onglet === "performances") rafraichirDirect();

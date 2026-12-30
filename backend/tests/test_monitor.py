@@ -17,7 +17,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from app import alertes, cloudflare, comptes, config, courbes, main, plateformes, railway, rapport, reseau, securite, sondes, stats, suivis, visites
+from app import alertes, analyse, cloudflare, comptes, config, courbes, main, plateformes, railway, rapport, reseau, securite, sondes, stats, suivis, visites
 from app.base import Base
 
 ZF = next(p for p in config.PLATEFORMES_INITIALES if p["id"] == "zinafast")
@@ -1043,13 +1043,22 @@ def test_verifier_maintenant(sans_reseau, monkeypatch):
     assert not base.lire("SELECT 1 FROM alertes WHERE cle='panne:zinafast:site' AND fin IS NULL")
     assert verifier("panne:discame:site").status_code == 404  # adresse d'un autre site
 
+    controle = lambda i, ton: {"id": i, "nom": i, **securite.resultat(ton, "", "")}  # noqa: E731
+    base.poser("controles:zinafast", [controle("entetes", "moyenne"), controle("cors", "moyenne")])
+    base.ecrire("UPDATE etats SET ts=5 WHERE cle='controles:zinafast'")
     audits = []
 
-    async def hygiene(p):
-        audits.append(p["id"])
-    monkeypatch.setattr(main, "hygiene", hygiene)
-    codes = [verifier("securite:entetes:zinafast").status_code for _ in range(4)]
-    assert codes == [200, 200, 200, 429] and audits == ["zinafast"] * 3  # discret : pas de rafale vers l'hébergeur
+    async def auditer(p, evites, seul):
+        audits.append(seul)
+        return [controle(seul, "ok")]
+    monkeypatch.setattr(securite, "auditer", auditer)
+    assert verifier("securite:entetes:zinafast").json() == {"etat": "en_cours", "fini": True}
+    assert [x["ton"] for x in base.etat("controles:zinafast")] == ["ok", "moyenne"]  # seul le point demandé est refait
+    assert base.un("SELECT ts FROM etats WHERE cle='controles:zinafast'") == 5  # l'audit complet garde son rythme
+    codes = [verifier("securite:entetes:zinafast").status_code for _ in range(10)]
+    assert codes == [200] * 9 + [429] and set(audits) == {"entetes"}
+    with main.seul("audit:zinafast"):
+        assert verifier("securite:entetes:zinafast").status_code == 409
 
     autre = client("verif@test.fr", "cinq-girafes-bleues")
     assert autre.post("/api/plateformes/zinafast/verifier", json={"cle": "panne:zinafast:site"}).status_code == 404
@@ -1097,3 +1106,65 @@ def test_verifier_un_site_toujours_en_panne(sans_reseau, monkeypatch):
     internet = False  # panne de Monitor, pas du site : rien n'est enregistré contre lui
     assert verifier().status_code == 503
     assert main.base.un("SELECT COUNT(*) FROM mesures") == avant
+
+
+def test_analyse_demandes():
+    lignes = [("site", log(i, f"/commandes/{i}?code=secret", age=100, )) for i in range(8)]
+    lignes += [("site", log(20, "/lent", 500, age=50)), ("site", log(21, "/.env", 404)), ("site", log(22, "/", ua="Monitor/1.0")), ("site", log(23, "/x", age=9000))]
+    for i, (_, x) in enumerate(lignes):
+        x["totalDuration"] = 100 * (i + 1)
+    r = analyse.resumer_demandes(lignes, T - 3600, T)
+    assert r["bilan"]["n"] == 9 and r["bilan"]["erreur"] == 1 and r["robots"] == 1  # ni nos contrôles, ni les robots, ni l'hors-période
+    assert {(p["page"], p["n"]) for p in r["pages"]} == {("/commandes/…", 8), ("/lent", 1)}
+    assert sum(t["n"] for t in r["tranches"]) == 9 and r["lentes"][0]["page"] == "/lent" and r["erreurs"][0]["code"] == 500
+    assert "secret" not in json.dumps(r) and "1.1.1.1" not in json.dumps(r)         # ni paramètres d'adresse, ni adresse IP
+
+
+def test_analyse_messages():
+    def msg(texte, severite="error", age=60):
+        return {"timestamp": datetime.fromtimestamp(T - age, UTC).isoformat(), "message": texte, "severity": severite, "tags": {"serviceId": "s"}}
+    r = analyse.resumer_messages([
+        msg("2026-01-01 LOG:  checkpoint complete"), msg("INFO démarré"), msg("a.py:1: UnorderedObjectListWarning: x"), msg("Not Found: /a"),
+        msg("ValueError: commande 12 refusée", age=59.95), msg("    at payer (a.js:3)", age=59.9), msg("ValueError: commande 98 refusée", age=30),
+        msg("connexion postgres://admin:motsecret@hote password=abc123 Authorization: Bearer abcdefghijkl", "info")], {"s": "api"}, T - 3600, T)
+    assert r["total"] == {"erreur": 2, "attention": 2, "info": 3}                    # stderr n'est pas toujours une erreur
+    assert (r["groupes"][0]["n"], r["groupes"][0]["texte"]) == (2, "ValueError: commande 98 refusée")
+    assert not any(x in json.dumps(r) for x in ("motsecret", "abc123", "abcdefghijkl"))
+    assert r["lignes"][0]["ts"] > r["lignes"][-1]["ts"] and any("refusée\n    at payer" in x["texte"] for x in r["lignes"])  # détail recollé
+
+
+def test_analyse_versions_et_filtre(base, monkeypatch):
+    def v(i, service, age, statut="SUCCESS", commit="abcdef123"):
+        return {"id": i, "status": statut, "createdAt": datetime.fromtimestamp(T - age, UTC).isoformat(),
+                "service": {"id": service, "name": service}, "meta": {"commitHash": commit, "commitMessage": "Titre\ndétail", "branch": "main"}}
+    for ts, ms in ((T - 9000, 200), (T - 6000, 900)):
+        base.ecrire("INSERT INTO series VALUES(?,?,?,?,?)", ts, "zinafast", "", "p95", ms)
+    g = analyse.regrouper_versions([v("1", "api", 7200), v("2", "site", 7210), v("0", "api", 90000, "REMOVED", "999")], [{"latestDeployment": {"id": "1"}}], base, "zinafast")
+    assert [len(x["services"]) for x in g] == [2, 1] and g[0]["titre"] == "Titre" and g[0]["effet"]["p95"] == [200, 900]
+    assert g[0]["services"][0]["statut"] == "Version actuelle"
+
+    vus = []
+
+    async def faux(c, jeton, requete, **a):
+        if requete is railway.Q_JETON:
+            return {"projectToken": {"projectId": "p", "environmentId": "e"}}
+        if requete is railway.Q_ENV:
+            return {"environment": {"serviceInstances": {"edges": [{"node": {"serviceId": "s", "serviceName": "api", "domains": {"customDomains": [{"domain": "x"}]}}}]}}}
+        if requete is analyse.Q_VERSIONS:
+            return {"deployments": {"edges": [{"node": v("n", "s", 600)}, {"node": v("a", "s", 90000, "REMOVED")}, {"node": v("vieux", "s", 990000, "REMOVED")}]}}
+        vus.append(a)
+        return {"httpLogs": [], "environmentLogs": []}
+    monkeypatch.setattr(railway, "_appel", faux)
+    asyncio.run(analyse.messages("j", 1, "", "api", 'a" OR @level:info "b'))
+    assert vus.pop()["f"] == '"a  OR @level:info  b" @service:s'                      # la saisie reste une simple phrase
+    asyncio.run(analyse.demandes("j", 24))
+    assert [a["d"] for a in vus] == ["n", "a"]                                       # versions successives de la période, pas les plus vieilles
+
+
+def test_analyse_reservee_au_proprietaire():
+    pid = "zinafast"
+    main.base.ecrire("UPDATE plateformes SET jeton='' WHERE id=?", pid)
+    for vue in ("demandes", "messages", "versions"):
+        assert client("curieux@test.fr", "un-mot-de-passe-long").get(f"/api/plateformes/{pid}/{vue}").status_code == 404
+        assert client().get(f"/api/plateformes/{pid}/{vue}").status_code == 409
+    assert client().get(f"/api/plateformes/{pid}/demandes?heures=9999").status_code == 422

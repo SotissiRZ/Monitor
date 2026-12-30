@@ -318,8 +318,9 @@ def _surveiller_filtre(evites):
     return avant, apres
 
 
-async def auditer(p, evites=None):
-    """`evites` : hôtes chez qui ne plus chercher de failles. Complété ici, à conserver d'un audit à l'autre."""
+async def auditer(p, evites=None, seul=None):
+    """`evites` : hôtes chez qui ne plus chercher de failles. Complété ici, à conserver d'un audit à l'autre.
+    `seul` : identifiant du seul contrôle à refaire."""
     evites = set() if evites is None else evites
     if p.get("api") and not _meme_domaine(p):  # la preuve porte sur le domaine du site, pas sur celui d'un tiers
         p = {**p, "api": None}
@@ -334,7 +335,7 @@ async def auditer(p, evites=None):
             except (httpx.HTTPError, OSError, ValueError, KeyError):  # TimeoutError est une OSError
                 r = resultat("inconnu", "Inconnu", "Vérification impossible pour le moment. Nouvel essai dans quelques heures.")
             return {"id": cle, "nom": nom, **r}
-        return await asyncio.gather(*(un(*x) for x in CONTROLES if p["preuve"] or x[0] in POUR_TOUS))
+        return await asyncio.gather(*(un(*x) for x in CONTROLES if (p["preuve"] or x[0] in POUR_TOUS) and seul in (None, x[0])))
 
 
 def _meme_domaine(p):

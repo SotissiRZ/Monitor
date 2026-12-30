@@ -144,7 +144,7 @@ Règles d'envoi :
 ### Résoudre un problème
 
 - **Un guide par problème.** Toute alerte et tout contrôle de sécurité a le sien : un test échoue si l'un d'eux est oublié ([guides.js](frontend/public/js/guides.js), [attaques.js](frontend/public/js/attaques.js)).
-- **« Vérifier maintenant » refait la seule mesure utile**, puis dit si c'est réglé. La recherche de failles, seule à envoyer plusieurs demandes, reste lente et limitée à 3 par heure et par site, pour ne pas faire bloquer Monitor.
+- **« Vérifier maintenant » refait la seule mesure utile**, puis dit si c'est réglé. Un point de sécurité est contrôlé seul, sans refaire l'audit complet, et au plus 10 fois par heure et par site, pour ne pas faire bloquer Monitor.
 - **Monitor guide, il ne modifie rien.** Les corrections en un clic (Railway, Cloudflare) et l'aide d'une IA viendront ensuite, toujours avec l'accord de la personne.
 
 ## 6. Le tableau de bord
@@ -161,7 +161,7 @@ Un menu, toujours visible à gauche (derrière un bouton sur téléphone), mène
 | **Que faire si…** | 43 guides sur les attaques et failles les plus connues, avec recherche. Chacun dit si Monitor le détecte, en voit des indices ou ne le voit pas |
 | **Compte** (rond en haut à droite) | Mon profil, Réglages, thème, quitter |
 | **Réglages** | Connexions à brancher, test des alertes, sites surveillés, seuils |
-| **Page d'un site** | Disponibilité sur 30 jours, puis quatre onglets : performances, utilisateurs et trafic, sécurité, incidents |
+| **Page d'un site** | Disponibilité sur 30 jours, puis six onglets : fonctionnement, analyse, pages et tâches, visiteurs, sécurité, incidents |
 
 Une barre fine en bas de chaque page rappelle les chiffres clés : sites surveillés, en ligne, problèmes, disponibilité sur 24 h, vitesse moyenne et heure de la dernière vérification.
 
@@ -189,6 +189,16 @@ Graphiques : temps de réponse du site et de l'API ; avec le jeton Railway, traf
 - **Export CSV** de la période, lisible par Excel.
 
 L'écran s'adapte au téléphone. Le thème clair ou sombre suit l'appareil et se change dans le menu du compte. Une couleur est toujours accompagnée d'un symbole et d'un texte.
+
+### Onglet « Analyse » (jeton Railway)
+
+Lu à la demande chez Railway, sur 1 h, 24 h ou 7 jours. Rien n'est enregistré ; adresses IP et paramètres d'adresse sont retirés des demandes, mots de passe et clés sont masqués dans les messages.
+
+- **Demandes** : volume, refus, pannes, attente (50, 95 et 99 %) dans le temps et page par page ; listes des pannes, refus et demandes les plus lentes.
+- **Messages du serveur** : recherche, filtre par niveau et par service, suivi en direct toutes les 10 secondes, erreurs identiques regroupées, détail recollé à son erreur.
+- **Mises en ligne** : chaque version, ses services et l'effet mesuré une heure avant et après.
+
+Limites : 8 000 demandes par version et 5 000 messages par lecture ; au-delà, la page indique depuis quand elle est complète. Le langage de requête de Railway (RailQL) refuse les jetons de projet : pas de requêtes libres. Pas de traces, ni de trafic réseau.
 
 ## 7. Sécurité et vie privée
 

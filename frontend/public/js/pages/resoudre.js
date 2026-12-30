@@ -2,7 +2,7 @@
 import { api, envoyer } from "../api.js";
 import { ATTAQUES } from "../attaques.js";
 import { annoncer, badge, carte, copier, etapes, segments, vide } from "../composants.js";
-import { $, duree, el, pastille } from "../dom.js";
+import { duree, el, heure, pastille } from "../dom.js";
 import { etat, GRAVITES, ORDRE } from "../etat.js";
 import { guideDe, HEBERGEURS } from "../guides.js";
 import { icone } from "../icones.js";
@@ -29,7 +29,7 @@ export function monter(z, pid, cle = "") {
   const lireAlerte = () => etat.donnees.alertes.find(a => a.cle === cle), lireControle = () => controle && site().securite.controles.find(c => c.id === controle);
   // Le constat de départ reste affiché, même une fois l'alerte refermée.
   const a0 = lireAlerte(), c0 = lireControle();
-  const constat = a0 ? [a0.titre, a0.detail].filter(Boolean).join(". ") : c0?.texte;
+  const constat = a0 ? [a0.titre, a0.detail].filter(Boolean).join(". ") : c0 && [c0.texte, c0.technique && `${c0.technique}.`].filter(Boolean).join(" ");
   const statut = el("p", { class: "doux" }), retour = el("div", { class: "resultat", role: "status" }), chez = el("div", { class: "ou" });
   let hebergeur = deviner(site()), arret = false;
 
@@ -38,17 +38,27 @@ export function monter(z, pid, cle = "") {
     : e === "inconnu" ? montrer("inconnu", "Impossible de vérifier pour le moment", texte || "Monitor réessaiera tout seul dans quelques heures.")
       : montrer("moyenne", "Le problème est toujours là", [texte, g.delai].filter(Boolean).join(" ") || "Vérifiez les étapes, puis réessayez dans quelques minutes.");
 
-  // Le contrôle de sécurité est volontairement lent, pour ne pas être pris pour une attaque : on attend son résultat.
+  // Dire ce qui a changé depuis l'ouverture de la page : une phrase identique ferait croire que rien n'a été vérifié.
+  function bilan(c) {
+    const quand = `Vérifié sur le site à ${heure(Date.now() / 1000)}`;
+    if (!ORDRE.includes(c.ton)) return `${quand}. ${c.texte}`;
+    const pareil = c0 && c0.court === c.court && c0.technique === c.technique;
+    return `${quand} : ${pareil ? "rien n'a changé" : "cela a changé, mais il reste à faire"}. ${c.technique || c.texte}${c.technique ? "." : ""}${pareil ? " Si la correction vient d'être faite, assurez-vous qu'elle est bien en ligne." : ""}`;
+  }
+
+  // Certains contrôles demandent beaucoup de pages, volontairement sans hâte pour ne pas être pris pour une attaque : on attend leur résultat.
+  function lireResultat() {
+    const c = lireControle();
+    return !c || c.ton === "inconnu" || c.texte.endsWith("(dernier résultat connu)") ? conclure("inconnu", "L'hébergeur ne laisse pas Monitor revérifier ce point. Demandez confirmation à votre développeur.") : conclure(ORDRE.includes(c.ton) ? "reste" : "regle", bilan(c));
+  }
+
   async function attendre(avant) {
-    montrer("info", "Vérification en cours", "Elle prend une à deux minutes : Monitor va doucement pour ne pas être bloqué par votre hébergeur. Vous pouvez quitter cette page.");
-    for (let i = 0; i < 40 && !arret && z.isConnected; i++) {
-      await new Promise(r => setTimeout(r, 6000));
+    montrer("info", "Vérification en cours", "Ce point demande une à deux minutes : Monitor va doucement pour ne pas être bloqué par votre hébergeur. Vous pouvez quitter cette page.");
+    for (let i = 0; i < 75 && !arret && z.isConnected; i++) {
+      await new Promise(r => setTimeout(r, 4000));
       await etat.recharger();
       if (!etat.donnees || !site()) return;
-      if (site().verifie !== avant) {
-        const c = lireControle();
-        return !c || c.ton === "inconnu" || c.texte.endsWith("(dernier résultat connu)") ? conclure("inconnu", "L'hébergeur ne laisse pas Monitor revérifier ce point. Demandez confirmation à votre développeur.") : conclure(ORDRE.includes(c.ton) ? "reste" : "regle", c.texte);
-      }
+      if (site().verifie !== avant) return lireResultat();
     }
     if (z.isConnected) conclure("inconnu", "La vérification prend plus de temps que prévu. Le résultat s'affichera dans « Sécurité ».");
   }
@@ -57,7 +67,7 @@ export function monter(z, pid, cle = "") {
     bouton.disabled = true; bouton.textContent = "Vérification…";
     try {
       const avant = site().verifie, r = await envoyer("POST", `/api/plateformes/${pid}/verifier`, { cle });
-      if (r.etat === "en_cours") await attendre(avant); else { conclure(r.etat, r.texte); await etat.recharger(); }
+      if (r.fini) { await etat.recharger(); lireResultat(); } else if (r.etat === "en_cours") await attendre(avant); else { conclure(r.etat, r.texte); await etat.recharger(); }
     } catch (e) { montrer("moyenne", "Vérification impossible", e.message); }
     bouton.disabled = false; bouton.textContent = "Vérifier maintenant";
   } }, "Vérifier maintenant");
@@ -71,7 +81,7 @@ export function monter(z, pid, cle = "") {
   dessinerChez();
   if (g.chez && !localStorage.getItem(`hebergeur:${pid}`)) api(`/api/plateformes/${pid}/domaine`).then(d => { if (z.isConnected && !localStorage.getItem(`hebergeur:${pid}`)) { hebergeur = deviner(site(), d); dessinerChez(); } }).catch(() => {});
 
-  const p0 = site(), texte = messageDeveloppeur({ nom: p0.nom, url: p0.url, titre: g.titre, constat, dev: g.dev, technique: c0?.technique });
+  const p0 = site(), texte = messageDeveloppeur({ nom: p0.nom, url: p0.url, titre: g.titre, constat, dev: g.dev, technique: a0 && c0?.technique });
   z.replaceChildren(
     el("div", { class: "entete fixe" }, el("div", {}, el("a", { class: "retour", href: controle ? `#/site/${pid}/securite` : `#/site/${pid}/incidents` }, icone("gauche"), p0.nom), el("h1", {}, g.titre), statut), el("div", { class: "groupe" }, bouton)),
     retour,

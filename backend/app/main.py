@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 import secrets
 import sqlite3
@@ -8,11 +9,11 @@ from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
 import httpx
-from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request
+from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
-from . import alertes, cloudflare, comptes, config, courbes, plateformes, railway, rapport, securite, sondes, stats, suivis, visites
+from . import alertes, analyse, cloudflare, comptes, config, courbes, plateformes, railway, rapport, securite, sondes, stats, suivis, visites
 from .base import Base
 
 logging.getLogger("httpx").setLevel(logging.WARNING)  # une ligne par contrôle noierait les vrais messages
@@ -29,6 +30,7 @@ simultanees = asyncio.Semaphore(50)
 marche = {"cycle": time.time(), "internet": True}
 _cache = {}
 _en_cours = set()
+_taches = set()  # garde une référence : sans elle, Python peut abandonner une tâche en route
 
 
 @contextmanager
@@ -583,7 +585,7 @@ def etat(compte: Compte):
                        for c, _, g, r in plateformes.adresses(p)],
             "courbe": tendance(f"{pid}:site"),
             "certificat": min(certificats) if certificats else None, "domaine": plateformes.jours_domaine(base, p),
-            "verifie": base.un("SELECT ts FROM etats WHERE cle=?", f"controles:{pid}"),
+            "verifie": base.un("SELECT ts FROM etats WHERE cle=?", f"verifie:{pid}"),
             "echeance": p["echeance"], "date_a_saisir": suivis.date_a_saisir(base, p),
             "pages": [{**x, "dernier": derniere(c), "h24": dispo(c, 1), "barre": barre(c, 24, 3600)}
                       for x in suivis.pages(base, pid) for c in [suivis.cible(x)]],
@@ -774,6 +776,42 @@ async def prouver(pid: str, taches: BackgroundTasks, compte: Compte):
     return {"id": pid}
 
 
+async def _analyser(pid, compte, cle, lire, duree=60):
+    """Lecture chez l'hébergeur, gardée un court instant en mémoire : plusieurs onglets ouverts ne la multiplient pas."""
+    p, cle, t = mien(pid, compte), ("analyse", pid, *cle), time.time()
+    if not p["jeton"]:
+        raise HTTPException(409, "Ajoutez d'abord la clé Railway de ce site.")
+    for k in [k for k, (quand, _) in _cache.items() if k[0] == "analyse" and t - quand > 60]:
+        del _cache[k]
+    if cle not in _cache or t - _cache[cle][0] > duree:
+        limiter(f"analyse:{compte['id']}", 90, 300, "Beaucoup de recherches d'un coup. Patientez une minute.")
+        try:
+            _cache[cle] = (t, await lire(plateformes.jeton(base, pid)))
+        except railway.ErreurRailway as e:
+            raise HTTPException(502, f"Lecture impossible chez Railway : {e}") from None
+    return _cache[cle][1]
+
+
+Heures = Annotated[int, Query(ge=1, le=168)]
+
+
+@app.get("/api/plateformes/{pid}/demandes")
+async def lire_demandes(pid: str, compte: Compte, heures: Heures = 24):
+    return await _analyser(pid, compte, ("demandes", heures), lambda j: analyse.demandes(j, heures))
+
+
+@app.get("/api/plateformes/{pid}/messages")
+async def lire_messages(pid: str, compte: Compte, heures: Heures = 24, niveau: Literal["", "erreur", "attention", "info"] = "",
+                        service: Annotated[str, Query(max_length=100)] = "", texte: Annotated[str, Query(max_length=120)] = "", avant: float | None = None):
+    demande = (heures, niveau, service, texte, avant)
+    return await _analyser(pid, compte, ("messages", *demande), lambda j: analyse.messages(j, *demande), 8)
+
+
+@app.get("/api/plateformes/{pid}/versions")
+async def lire_versions(pid: str, compte: Compte):
+    return await _analyser(pid, compte, ("versions",), lambda j: analyse.versions(base, pid, j))
+
+
 class CleCloudflare(BaseModel):
     cle: str = Field(min_length=1, max_length=300)
 
@@ -900,13 +938,24 @@ class Point(BaseModel):
     cle: str = Field(min_length=1, max_length=200)
 
 
-async def reauditer(p):
-    await hygiene(p)
+async def recontroler(p, controle):
+    """Refait un seul contrôle de sécurité. La date de l'audit complet ne change pas : il garde son rythme."""
+    pid = p["id"]
+    with seul(f"audit:{pid}") as libre:
+        if libre:
+            evites = set(base.etat(f"evites:{pid}", []))
+            nouveaux = await securite.auditer(p, evites, controle)
+            base.poser(f"evites:{pid}", sorted(evites))
+            anciens = base.etat(f"controles:{pid}", [])
+            refaits = {c["id"]: c for c in securite.completer(nouveaux, anciens)}
+            base.ecrire("UPDATE etats SET valeur=? WHERE cle=?",
+                        json.dumps([refaits.get(c["id"], c) for c in anciens], ensure_ascii=False), f"controles:{pid}")
+    base.poser(f"verifie:{pid}", controle)
     alertes.appliquer(base, list(alertes.evaluer(base, memoire)))
 
 
 @app.post("/api/plateformes/{pid}/verifier")
-async def verifier(pid: str, point: Point, taches: BackgroundTasks, compte: Compte):
+async def verifier(pid: str, point: Point, compte: Compte):
     """« Vérifier maintenant » : refait la seule mesure utile à ce problème, puis dit s'il est réglé."""
     p = mien(pid, compte)
     limiter(f"verifier:{compte['id']}", 20, 900)
@@ -915,11 +964,20 @@ async def verifier(pid: str, point: Point, taches: BackgroundTasks, compte: Comp
     genre = controle if controle in ("certificat", "domaine", "django") else genre
 
     if genre == "securite":
-        if f"audit:{pid}" not in _en_cours:
-            limiter(f"audit:{pid}", 3, 3600, "Ce site vient d'être vérifié plusieurs fois. Réessayez dans une heure : "
-                    "trop de demandes le feraient bloquer par son hébergeur.")
-            taches.add_task(reauditer, p)
-        return {"etat": "en_cours"}
+        if controle not in {c["id"] for c in base.etat(f"controles:{pid}", [])}:
+            raise HTTPException(409, "La première vérification de ce site n'est pas terminée. Réessayez dans quelques minutes.")
+        if f"audit:{pid}" in _en_cours:
+            raise HTTPException(409, "Une vérification complète de ce site est déjà en cours. Réessayez dans deux minutes.")
+        limiter(f"audit:{pid}", 10, 3600, "Ce site vient d'être vérifié plusieurs fois. Réessayez dans une heure : "
+                "trop de demandes le feraient bloquer par son hébergeur.")
+        tache = asyncio.create_task(recontroler(p, controle))
+        _taches.add(tache)
+        tache.add_done_callback(_taches.discard)
+        await asyncio.wait({tache}, timeout=15)  # presque tous les contrôles tiennent en quelques secondes
+        if not tache.done():
+            return {"etat": "en_cours"}
+        tache.result()
+        return {"etat": "en_cours", "fini": True}
 
     texte = ""
     if genre in ("panne", "filtre", "lenteur", "instable"):

@@ -9,6 +9,7 @@ backend/    Python (FastAPI) : contrôles, alertes, API, SQLite
   app/reseau.py       connexions sortantes : jamais vers un réseau interne
   app/plateformes.py  sites gérés depuis l'interface
   app/sondes.py     contrôles externes      app/railway.py   collecte Railway
+  app/analyse.py    demandes, messages et mises en ligne, lus à la demande
   app/alertes.py    règles et envois        app/main.py      boucles et API
   app/courbes.py    agrégation des séries temporelles
 frontend/   Interface sans étape de compilation, servie par Caddy, qui relaie /api vers le backend

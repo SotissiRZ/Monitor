@@ -79,13 +79,13 @@ class Memoire:
         return [e for e in self.evenements.get(pid, []) if e[0] >= limite]
 
 
-async def lire_journaux(c, jeton, deploiement, depuis, fin):
+async def lire_journaux(c, jeton, deploiement, depuis, fin, pages=None):
     """Remonte le temps page par page. Rend les lignes et un indicateur : a-t-on dû s'arrêter avant `depuis` ?
 
     Sans date d'ancrage, l'API ne rend que la dernière minute.
     """
     lignes, ancre = {}, fin
-    for _ in range(PAGES_MAX):
+    for _ in range(pages or PAGES_MAX):
         page = (await _appel(c, jeton, Q_LOGS, d=deploiement, a=datetime.fromtimestamp(ancre, UTC).isoformat().replace("+00:00", "Z"), n=PAR_PAGE))["httpLogs"]
         nouvelles = {x["requestId"]: x for x in page if x["requestId"] not in lignes}
         lignes |= nouvelles

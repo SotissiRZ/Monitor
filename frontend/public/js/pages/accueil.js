@@ -60,7 +60,7 @@ export async function afficherAccueil(entrer, mode = jetonLien() ? "lien" : "con
       el("p", { class: "doux" }, "Rien reçu ? Regardez dans les courriers indésirables."), el("div", { class: "bas" }, lien("Retour à la connexion", "connexion")));
   }
   zone.replaceChildren(
-    el("section", { class: "promesse" }, el("div", { class: "marque" }, el("img", { src: "/icone.svg", alt: "", width: 34, height: 34 }), el("strong", {}, "Monitor")),
+    el("section", { class: "promesse" }, el("div", { class: "marque" }, el("img", { src: "/icone.svg", alt: "", width: 52, height: 52 }), el("strong", {}, "Monitor")),
       el("h1", {}, "Votre site est en panne ? Soyez le premier à le savoir."),
       el("ul", {}, POINTS.map(([ico, titre, texte]) => el("li", {}, el("span", { class: "ico-carre" }, icone(ico)), el("div", {}, el("strong", {}, titre), el("span", { class: "doux" }, texte)))))),
     carte);
