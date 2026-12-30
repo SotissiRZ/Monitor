@@ -22,7 +22,7 @@ CREATE TABLE IF NOT EXISTS alertes(
 CREATE INDEX IF NOT EXISTS i_alertes ON alertes(fin, debut);
 CREATE TABLE IF NOT EXISTS plateformes(
   id TEXT PRIMARY KEY, nom TEXT, site TEXT, attendu_site TEXT, api TEXT, attendu_api TEXT, jeton TEXT DEFAULT '',
-  stats TEXT DEFAULT '', cle_stats TEXT DEFAULT '', proprietaire INTEGER, preuve INTEGER DEFAULT 0);
+  stats TEXT DEFAULT '', cle_stats TEXT DEFAULT '', proprietaire INTEGER, preuve INTEGER DEFAULT 0, cle_cf TEXT DEFAULT '');
 CREATE TABLE IF NOT EXISTS comptes(
   id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT UNIQUE, mdp TEXT, cree INTEGER, verifie INTEGER DEFAULT 0,
   admin INTEGER DEFAULT 0, alertes INTEGER DEFAULT 1, envoi TEXT DEFAULT '', prenom TEXT DEFAULT '', nom TEXT DEFAULT '');
@@ -46,7 +46,7 @@ class Base:
         self.cx.row_factory = sqlite3.Row
         self.cx.executescript(SCHEMA)
         presentes = {r["name"] for r in self.cx.execute("PRAGMA table_info(plateformes)")}
-        ajouts = {"stats": "TEXT DEFAULT ''", "cle_stats": "TEXT DEFAULT ''", "proprietaire": "INTEGER", "preuve": "INTEGER DEFAULT 0"}
+        ajouts = {"stats": "TEXT DEFAULT ''", "cle_stats": "TEXT DEFAULT ''", "proprietaire": "INTEGER", "preuve": "INTEGER DEFAULT 0", "cle_cf": "TEXT DEFAULT ''"}
         for colonne in ajouts.keys() - presentes:  # bases créées avant le connecteur ou avant les comptes
             self.cx.execute(f"ALTER TABLE plateformes ADD COLUMN {colonne} {ajouts[colonne]}")
         presentes = {r["name"] for r in self.cx.execute("PRAGMA table_info(comptes)")}

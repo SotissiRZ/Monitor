@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 
 from cryptography.fernet import Fernet, InvalidToken
 
+from .cloudflare import ErreurCloudflare
 from .config import PLATEFORMES_INITIALES, env
 from .railway import ErreurRailway
 from .reseau import adresses_publiques
@@ -32,6 +33,18 @@ def cle_stats(base, pid):
         raise ErreurStats("clé illisible depuis le changement de mot de passe : à ressaisir") from None
 
 
+def cle_cf(base, pid):
+    try:
+        return _coffre.decrypt(base.un("SELECT cle_cf FROM plateformes WHERE id=?", pid).encode()).decode()
+    except InvalidToken:
+        raise ErreurCloudflare("Clé illisible depuis le changement de mot de passe : à ressaisir.") from None
+
+
+def poser_cf(base, pid, cle):
+    base.ecrire("UPDATE plateformes SET cle_cf=? WHERE id=?", chiffrer(cle) if cle else "", pid)
+    base.ecrire("DELETE FROM etats WHERE cle IN (?,?)", f"cloudflare:{pid}", f"source_cf:{pid}")
+
+
 def jeton(base, pid):
     try:
         return _coffre.decrypt(base.un("SELECT jeton FROM plateformes WHERE id=?", pid).encode()).decode()
@@ -40,7 +53,9 @@ def jeton(base, pid):
 
 
 def _fiche(r):
-    return {"id": r["id"], "nom": r["nom"], "proprietaire": r["proprietaire"], "preuve": bool(r["preuve"]), "jeton": bool(r["jeton"]), "stats": r["stats"],
+    return {"id": r["id"], "nom": r["nom"], "proprietaire": r["proprietaire"], "preuve": bool(r["preuve"]),
+            "jeton": bool(r["jeton"]), "stats": r["stats"],
+            "cf": bool(r["cle_cf"]),
             "site": {"url": r["site"], "attendu": r["attendu_site"]},
             "api": {"url": r["api"], "attendu": r["attendu_api"]} if r["api"] else None}
 
@@ -123,6 +138,8 @@ def modifier(base, pid, f):
     ancien = trouver(base, pid)
     if hote(f.site) != hote(ancien["site"]["url"]) and not base.un("SELECT admin FROM comptes WHERE id=?", ancien["proprietaire"]):
         base.ecrire("UPDATE plateformes SET preuve=0 WHERE id=?", pid)  # un autre domaine : à prouver de nouveau
+    if hote(f.site) != hote(ancien["site"]["url"]):
+        poser_cf(base, pid, "")  # la clé lisait les visites de l'ancien domaine
     base.ecrire("UPDATE plateformes SET nom=?, site=?, attendu_site=?, api=?, attendu_api=? WHERE id=?",
                 f.nom, f.site, f.attendu_site, f.api, f.attendu_api, pid)
     if f.jeton.strip() or f.retirer_jeton:
@@ -148,7 +165,7 @@ def supprimer(base, pid):
     for genre in ("site", "api"):
         base.ecrire("DELETE FROM mesures WHERE cible=?", f"{pid}:{genre}")
         base.ecrire("DELETE FROM etats WHERE cle IN (?,?)", f"certificat:{pid}:{genre}", f"reference:{pid}:{genre}")
-    for cle in ("domaine", "controles", "railway", "source", "journaux", "stats", "source_stats", "admins", "mesure"):
+    for cle in ("domaine", "controles", "railway", "source", "journaux", "stats", "source_stats", "admins", "mesure", "cloudflare", "source_cf"):
         base.ecrire("DELETE FROM etats WHERE cle=?", f"{cle}:{pid}")
     for table in ("series", "alertes", "visites", "pages", "provenances"):
         base.ecrire(f"DELETE FROM {table} WHERE plateforme=?", pid)

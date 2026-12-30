@@ -39,7 +39,8 @@ Garder **une seule instance** du backend : deux enverraient les alertes en doubl
 | E-mail (Brevo) | Valider l'expéditeur dans Brevo, créer une clé API (`xkeysib-…`, pas la clé SMTP), remplir `BREVO_API_KEY` et `ALERTE_EMAIL_DE`, relancer, puis « Envoyer un essai » dans « Réglages » |
 | Signe de vie | healthchecks.io : période 1 min, délai de grâce 5 min, copier l'URL de ping |
 | Utilisateurs | Installer le connecteur sur chaque site : [connecteurs/django](connecteurs/django/README.md) |
-| Visiteurs, chez tout hébergeur | Coller sur le site la ligne donnée par son onglet « Visiteurs ». Demande un Monitor en ligne, avec `ADRESSE_PUBLIQUE` |
+| Visiteurs, sans toucher au site | Onglet « Visiteurs » du site : connecter Cloudflare avec une clé en lecture seule. Les étapes s'adaptent si le domaine est géré ailleurs |
+| Visiteurs, autre solution | Coller sur le site la ligne donnée par son onglet « Visiteurs ». Demande un Monitor en ligne, avec `ADRESSE_PUBLIQUE` |
 | En plus, si le site est chez Railway : ressources, erreurs et attaques | Dans chaque projet Railway : Settings > Tokens, environnement production. Le saisir dans « Modifier », sur la page du site |
 
 ## Comptes

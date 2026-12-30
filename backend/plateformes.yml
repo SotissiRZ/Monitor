@@ -22,6 +22,18 @@ plateformes:
     site: { url: "https://www.sirago.bf/", attendu: "<html" }
     api: { url: "https://api.sirago.bf/health", attendu: '"status": "ok"' }
 
+  - id: datavision
+    nom: DataVision
+    site: {url: "https://datavision.zsr-technum.com/"}
+
+  - id: zsr-technum
+    nom: ZSR-TechNum
+    site: {url: "https://zsr-technum.com/"}
+
+  - id: sirago-admin
+    nom: SiraGo Admin
+    site: {url: "https://admin.sirago.bf/"}
+
 seuils:
   echecs_avant_alerte: 2        # contrôles ratés de suite (1 par minute)
   lenteur_ms: 3000              # médiane sur 10 minutes

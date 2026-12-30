@@ -30,7 +30,7 @@ export function monter(z) {
         el("tbody", {}, ps.map(p => { const u = p.stats?.utilisateurs; return el("tr", {}, el("th", { scope: "row" }, el("a", { class: "identite", href: `#/site/${p.id}/trafic` }, monogramme(p), el("strong", {}, p.nom))),
           suivi && cellule(u?.total), suivi && cellule(u?.inscrits?.h24), suivi && cellule(u?.inscrits?.j30), suivi && cellule(u?.connectes?.h24), cellule(p.visiteurs), cellule(p.vues)); }))))),
       ...(comptes.length ? [carte("Inscriptions par jour, tous sites", colonnes([...cumul].map(([jour, n]) => ({ jour, n })), 30, "inscriptions"))] : []),
-      el("div", { class: "grille" }, etat.donnees.compte.admin && sansCompte.length > 0 && carte(null, brancherUtilisateurs(...sansCompte)), sansTrafic.length > 0 && carte("Comptez vos visiteurs", [el("p", { class: "doux" }, "Une ligne à coller sur chaque site, quel que soit son hébergeur. Choisissez un site pour obtenir la sienne :"),
+      el("div", { class: "grille" }, etat.donnees.compte.admin && sansCompte.length > 0 && carte(null, brancherUtilisateurs(...sansCompte)), sansTrafic.length > 0 && carte("Voir vos visiteurs", [el("p", { class: "doux" }, "Sans toucher à votre site, avec Cloudflare. Choisissez un site pour voir les étapes :"),
           el("div", { class: "groupe choix-sites" }, sansTrafic.map(p => el("button", { onclick: () => { location.hash = `#/site/${p.id}/trafic`; } }, p.nom)))])));
   };
 }

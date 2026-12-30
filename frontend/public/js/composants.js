@@ -106,15 +106,62 @@ const guide = (ico, titre, texte, etapes, sites, action) => el("div", { class: "
 export const copier = texte => el("button", { type: "button", onclick: async () => { try { await navigator.clipboard.writeText(texte); annoncer("Copié."); } catch { annoncer("Sélectionnez le texte pour le copier.", "info"); } } }, "Copier");
 export const codeMesure = p => `<script defer src="${etat.donnees.adresse_publique || location.origin}/m.js" data-site="${p.id}"></script>`;
 
-// Fonctionne chez tous les hébergeurs : une ligne à coller sur le site.
-export const mesurerVisites = p => el("div", { class: "guide" }, el("span", { class: "guide-ico" }, icone("audience")), el("div", {}, el("h3", {}, "Comptez vos visiteurs"),
-  el("p", { class: "doux" }, "Visiteurs, pages les plus vues, provenance et type d'appareil. Quel que soit l'hébergeur de votre site, sans cookie."),
-  el("ol", { class: "etapes" },
-    el("li", {}, el("span", {}, "Copiez cette ligne :", el("div", { class: "a-copier" }, el("code", {}, codeMesure(p)), copier(codeMesure(p))))),
-    el("li", {}, el("span", {}, "Collez-la dans l'en-tête de toutes les pages (partie « head »). WordPress, Shopify, Wix et les autres outils ont une case « code personnalisé » pour cela.")),
-    el("li", {}, el("span", {}, "Ouvrez votre site : la première visite s'affiche ici dans la minute."))),
-  !etat.donnees.adresse_publique && el("p", { class: "correction" }, el("b", {}, "À savoir "), "Monitor tourne encore sur un ordinateur : vos visiteurs ne peuvent pas le joindre. Collez ce code une fois Monitor en ligne."),
-  el("p", { class: "doux" }, "Pour votre développeur : si le site a une politique CSP, autorisez l'adresse de Monitor dans script-src et connect-src.")));
+const CLE_CF = "https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=" + encodeURIComponent('[{"key":"zone","type":"read"},{"key":"analytics","type":"read"}]') + "&accountId=*&zoneId=all&name=Monitor";
+const vers = (url, texte) => el("a", { class: "externe", href: url, target: "_blank", rel: "noopener noreferrer" }, texte, icone("externe"));
+const etapes = (...l) => el("ol", { class: "etapes" }, l.filter(Boolean).map(t => el("li", {}, el("span", {}, t))));
+
+function saisirCle(p) {
+  const champ = el("input", { type: "password", required: "", maxlength: 300, autocomplete: "off", "aria-label": "Clé Cloudflare", placeholder: "Collez la clé ici" });
+  const valider = el("button", { class: "principal" }, "Connecter"), erreur = el("p", { class: "erreur", role: "alert" });
+  return el("form", { class: "champs cle-cf", onsubmit: async ev => {
+    ev.preventDefault();
+    valider.disabled = true; valider.textContent = "Vérification…"; erreur.textContent = "";
+    try {
+      const { sites } = await envoyer("POST", `/api/plateformes/${p.id}/cloudflare`, { cle: champ.value });
+      champ.value = "";
+      annoncer(`Cloudflare est connecté pour ${sites.join(", ")}.`);
+      etat.recharger();
+    } catch (e) { erreur.textContent = e.message; }
+    valider.disabled = false; valider.textContent = "Connecter";
+  } }, el("div", { class: "a-copier" }, champ, valider), erreur);
+}
+
+const parCode = p => el("details", {}, el("summary", {}, "Autre solution : ajouter une ligne au site"),
+  etapes(["Copiez cette ligne :", el("div", { class: "a-copier" }, el("code", {}, codeMesure(p)), copier(codeMesure(p)))],
+    "WordPress, Shopify, Wix et d'autres outils ont souvent une case « code personnalisé » dans leurs réglages : collez-la dedans. Sinon, donnez-la à la personne qui gère votre site.",
+    "Ouvrez votre site : la première visite s'affiche ici dans la minute."),
+  !etat.donnees.adresse_publique && el("p", { class: "correction" }, el("b", {}, "À savoir "), "Monitor tourne encore sur un ordinateur : vos visiteurs ne peuvent pas le joindre. Utilisez cette ligne une fois Monitor en ligne."),
+  el("p", { class: "doux" }, "Pour un développeur : à placer dans le « head » de toutes les pages. Si le site a une politique CSP, autorisez l'adresse de Monitor dans script-src et connect-src."));
+
+// Les étapes dépendent de l'endroit où le nom de domaine est géré : Monitor le détecte (`d`).
+export function mesurerVisites(p, d) {
+  const chez = d?.gere === "cloudflare", ailleurs = d?.gere === "ailleurs", vendeur = d?.nom || "votre vendeur de nom de domaine";
+  const nuage = "Dans Cloudflare, ouvrez DNS puis Enregistrements, et passez au orange le nuage des lignes de votre site. Dans SSL/TLS, choisissez « Full (strict) ».";
+  const cle = [vers(CLE_CF, "Créez la clé dans Cloudflare"), " : tout est déjà rempli, en lecture seule. Validez, puis copiez la clé affichée."];
+  const intro = chez ? "Votre nom de domaine est déjà géré par Cloudflare : une clé suffit, sans toucher à votre site."
+    : ailleurs ? `Votre nom de domaine est géré par ${d.nom || d.serveurs[0]}. Vous pouvez l'y laisser : il n'y a rien à racheter ni à transférer. Il suffit de faire passer les visites par Cloudflare, gratuit pour un petit site.`
+      : d?.gere === "hebergeur" ? "Votre site utilise une adresse prêtée par son hébergeur : Cloudflare ne peut pas compter ses visites. Il faut votre propre nom de domaine, ou la solution ci-dessous."
+        : "Avec un compte Cloudflare, gratuit pour un petit site, vos visiteurs s'affichent ici sans toucher à votre site.";
+  return el("div", { class: "guide" }, el("span", { class: "guide-ico" }, icone("audience")), el("div", {}, el("h3", {}, "Voir vos visiteurs ", el("span", { class: "doux" }, "(facultatif)")),
+    el("p", { class: "doux" }, intro),
+    d?.vercel && !d.proxy && el("p", { class: "correction" }, el("b", {}, "Attention "), "Votre site est chez Vercel, qui déconseille de placer Cloudflare devant. Préférez l'autre solution, plus bas."),
+    d?.gere !== "hebergeur" && [etapes(
+      !chez && [vers("https://dash.cloudflare.com/sign-up", "Créez un compte Cloudflare"), ` et ajoutez-y ${d?.domaine || "votre nom de domaine"}. Comparez la liste qu'il a trouvée avec celle de ${vendeur}, surtout les lignes « MX » de vos e-mails.`],
+      !chez && `Chez ${vendeur}, désactivez DNSSEC s'il est actif, puis remplacez les serveurs de noms (DNS) par les deux que Cloudflare vous donne. Cela peut prendre jusqu'à 24 heures.`,
+      !d?.proxy && nuage, cle, ["Collez-la ici :", saisirCle(p)]),
+    !chez && el("p", { class: "correction" }, el("b", {}, "Pas sûr de vous ? "), "Une erreur à ces étapes peut couper le site ou vos e-mails. Faites-les avec la personne qui gère votre nom de domaine.")],
+    parCode(p),
+    el("p", { class: "doux" }, "Sans ces chiffres, les pannes, la vitesse et la sécurité restent surveillées normalement.")));
+}
+
+export const etatCloudflare = p => el("div", { class: "ligne" },
+  el("div", {}, el("strong", {}, p.source_cf?.erreur ? "Cloudflare : lecture impossible" : p.visites === "cloudflare" ? "Chiffres lus chez Cloudflare" : "Cloudflare est connecté"),
+    el("p", { class: "doux" }, p.source_cf?.erreur || (p.visites === "cloudflare" ? "Pour tout le nom de domaine, et une partie des robots est comptée : la réalité est plus basse. Mis à jour tous les quarts d'heure, en journées UTC."
+      : p.visites ? "Une autre source, plus précise, est utilisée pour ce site." : "Aucune visite n'y passe encore. Vérifiez que le nuage est orange dans Cloudflare (DNS, Enregistrements), puis patientez un quart d'heure."))),
+  el("button", { onclick: async () => { try { await envoyer("DELETE", `/api/plateformes/${p.id}/cloudflare`); annoncer("Cloudflare est débranché de ce site."); etat.recharger(); } catch (e) { annoncer(e.message, "critique"); } } }, "Débrancher"));
+
+const regions = new Intl.DisplayNames("fr", { type: "region" });
+export const nomPays = c => { try { return /^[A-Z]{2}$/.test(c) && c !== "XX" ? regions.of(c) : "Inconnu"; } catch { return "Inconnu"; } };
 
 export const brancherUtilisateurs = (...sites) => guide("audience", "Compter vos utilisateurs", "Comptes, inscriptions et connexions. Ils viennent d'un connecteur installé sur le site. Des nombres seulement, jamais de noms ni d'e-mails.",
   ["Déployez le site avec le connecteur (dossier connecteurs/django).", ["Ajoutez au backend du site une clé d'au moins 32 caractères, sous le nom ", el("code", {}, "MONITOR_CLE"), "."], "Saisissez l'adresse et la même clé dans les options du site."], sites, "Saisir l'adresse et la clé");

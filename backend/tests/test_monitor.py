@@ -15,7 +15,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from app import alertes, comptes, config, courbes, main, plateformes, railway, reseau, securite, sondes, stats, visites
+from app import alertes, cloudflare, comptes, config, courbes, main, plateformes, railway, reseau, securite, sondes, stats, visites
 from app.base import Base
 
 ZF = next(p for p in config.PLATEFORMES_INITIALES if p["id"] == "zinafast")
@@ -333,7 +333,8 @@ def test_comparaison_et_barres(base):
         for i in range(5):
             mesure(base, T - i * 60, 1, 200, f"{pid}:site")
     g = courbes.comparer(base, 1, T - 3600, T)["graphes"][0]
-    assert {s["nom"]: (s["stats"] or {}).get("moy") for s in g["series"]} == {"Ticket Roogo": None, "Discame": 200, "ZinaFast": 200, "SiraGo": None}
+    assert {s["nom"]: (s["stats"] or {}).get("moy") for s in g["series"]} == {
+        p["nom"]: {"Discame": 200, "ZinaFast": 200}.get(p["nom"]) for p in config.PLATEFORMES_INITIALES}
     c = TestClient(main.app)
     assert c.get("/api/comparaison", params={"debut": T - 3600, "fin": T}).status_code == 401
     c = client()
@@ -736,7 +737,7 @@ def test_visites_comptees_chez_tout_hebergeur():
         assert c.post("/api/visite", content=corps, headers={"Origin": origine, "User-Agent": ua}).status_code == 204
     admin = client()
     p = next(x for x in admin.get("/api/etat").json()["plateformes"] if x["id"] == pid)
-    assert (p["visites"], p["visiteurs"], p["vues"], p["railway"]) == (True, 2, 3, False)
+    assert (p["visites"], p["visiteurs"], p["vues"], p["railway"]) == ("code", 2, 3, False)
     d = admin.get(f"/api/plateformes/{pid}").json()
     assert {x["chemin"]: x["n"] for x in d["pages"]} == {"/": 2, "/produits": 1}
     assert {x["nom"]: x["n"] for x in d["sources"]} == {"google.com": 1, "Accès direct": 1}
@@ -757,3 +758,57 @@ def test_visites_nombre_de_pages_limite(base, monkeypatch):
     for i in range(6):
         visites.noter(base, ZF, f"/{i}", None, "1.1.1.1", "Mozilla/5.0")
     assert {r["chemin"]: r["n"] for r in base.lire("SELECT chemin,n FROM pages")} == {"/0": 1, "/1": 1, "/2": 1, "(autres pages)": 3}
+
+
+# ---------- Cloudflare ----------
+
+JOUR = datetime.now(UTC).strftime("%Y-%m-%d")
+
+
+@pytest.fixture
+def faux_cloudflare(monkeypatch):
+    def repondre(r):
+        cle = r.headers["authorization"].removeprefix("Bearer ")
+        if cle == "mauvaise":
+            return httpx.Response(400, json={"success": False, "errors": [{"code": 6003}]})
+        if r.url.path.endswith("/zones"):
+            return httpx.Response(200, json={"result": [{"id": "z-" + r.url.params["name"]}] if r.url.params["name"] in ("un.test", "deux.test") else []})
+        if cle == "sans-stats":
+            return httpx.Response(200, json={"data": None, "errors": [{"message": "not authorized"}]})
+        return httpx.Response(200, json={"data": {"viewer": {"zones": [{"httpRequests1dGroups": [
+            {"dimensions": {"date": JOUR}, "uniq": {"uniques": 42}, "sum": {"pageViews": 100, "threats": 3, "countryMap": [{"clientCountryName": "BF", "requests": 9}]}}]}]}}})
+    monkeypatch.setattr(cloudflare, "client_api", lambda: httpx.AsyncClient(transport=httpx.MockTransport(repondre)))
+
+
+def test_visiteurs_par_cloudflare(sans_reseau, faux_cloudflare):
+    c = client("cf@test.fr")
+    un, deux, trois = (c.post("/api/plateformes", json={"nom": n, "site": f"https://www.{n}.test/"}).json()["id"] for n in ("un", "deux", "trois"))
+    for pid, cle in ((un, "mauvaise"), (un, "sans-stats"), (trois, "bonne")):
+        assert c.post(f"/api/plateformes/{pid}/cloudflare", json={"cle": cle}).status_code == 422
+    assert not any(p["cloudflare"] for p in c.get("/api/etat").json()["plateformes"])
+    assert c.post(f"/api/plateformes/{un}/cloudflare", json={"cle": " bonne "}).json() == {"sites": ["un", "deux"]}
+    p = {x["id"]: x for x in c.get("/api/etat").json()["plateformes"]}
+    # Une page vue en moins : le contrôle fait par Monitor à l'ajout.
+    assert (p[un]["visites"], p[un]["visiteurs"], p[un]["vues"], p[deux]["cloudflare"], p[trois]["visites"]) == ("cloudflare", 42, 99, True, None)
+    d = c.get(f"/api/plateformes/{un}").json()
+    assert d["visiteurs"] == [{"jour": JOUR, "n": 42}] and d["pays"] == {"BF": 9} and d["menaces"] == [{"jour": JOUR, "n": 3}]
+    assert "bonne" not in "\n".join(main.base.cx.iterdump()) and "bonne" not in c.get("/api/etat").text
+    autre = client("autre-cf@test.fr")
+    assert autre.post(f"/api/plateformes/{un}/cloudflare", json={"cle": "bonne"}).status_code == 404
+    assert autre.delete(f"/api/plateformes/{un}/cloudflare").status_code == autre.get(f"/api/plateformes/{un}/domaine").status_code == 404
+    assert c.delete(f"/api/plateformes/{un}/cloudflare").status_code == 200
+    assert c.put(f"/api/plateformes/{deux}", json={"nom": "deux", "site": "https://neuf.test/"}).status_code == 200  # autre domaine : clé oubliée
+    assert not any(p["cloudflare"] or p["visites"] for p in c.get("/api/etat").json()["plateformes"])
+
+
+@pytest.mark.parametrize(("ns", "gere", "nom"), [
+    ("jay.ns.cloudflare.com.", "cloudflare", ""), ("dns200.anycast.me.", "ailleurs", "OVH"), ("ns1.inconnu.test.", "ailleurs", "")])
+def test_ou_est_gere_le_domaine(monkeypatch, ns, gere, nom):
+    def repondre(r):
+        if r.url.host != "dns.google":
+            return httpx.Response(200, headers={"cf-ray": "1"} if gere == "cloudflare" else {})
+        demande = r.url.params["name"]
+        return httpx.Response(200, json={"Answer": [{"name": demande + ".", "type": 2, "data": ns}]} if demande == "x.co.test" else {})
+    monkeypatch.setattr(cloudflare, "client", lambda **_: httpx.AsyncClient(transport=httpx.MockTransport(repondre)))
+    d = asyncio.run(cloudflare.domaine("https://boutique.x.co.test/"))
+    assert (d["gere"], d["nom"], d["domaine"], d["proxy"]) == (gere, nom, "x.co.test", gere == "cloudflare")

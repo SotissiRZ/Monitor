@@ -11,7 +11,7 @@ from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
-from . import alertes, comptes, config, courbes, plateformes, railway, securite, sondes, stats, visites
+from . import alertes, cloudflare, comptes, config, courbes, plateformes, railway, securite, sondes, stats, visites
 from .base import Base
 
 logging.getLogger("httpx").setLevel(logging.WARNING)  # une ligne par contrôle noierait les vrais messages
@@ -111,6 +111,28 @@ async def relever_stats(p):
         base.poser(f"source_stats:{pid}", {"echecs": base.etat(f"source_stats:{pid}", {"echecs": 0})["echecs"] + 1, "erreur": str(e)})
 
 
+async def cycle_cloudflare():
+    for p in plateformes.lister(base):
+        if p["cf"]:
+            await relever_cloudflare(p)
+
+
+async def relever_cloudflare(p):
+    pid = p["id"]
+    try:
+        cle = plateformes.cle_cf(base, pid)
+        async with cloudflare.client_api() as c:
+            zone = (base.etat(f"cloudflare:{pid}") or {}).get("zone") or await cloudflare.trouver_zone(c, cle, p["site"]["url"])
+            if not zone:
+                raise cloudflare.ErreurCloudflare("Cette clé ne donne plus accès à votre nom de domaine.")
+            releve = await cloudflare.relever(c, cle, zone)
+        if (plateformes.trouver(base, pid) or {}).get("cf"):  # débranché pendant la lecture ?
+            base.poser(f"cloudflare:{pid}", releve)
+            base.poser(f"source_cf:{pid}", {"erreur": ""})
+    except cloudflare.ErreurCloudflare as e:
+        base.poser(f"source_cf:{pid}", {"erreur": str(e)})
+
+
 async def cycle_alertes():
     if marche["internet"]:
         alertes.appliquer(base, list(alertes.evaluer(base, memoire)))
@@ -145,7 +167,8 @@ async def vie(_):
     taches = [asyncio.create_task(boucle(60, cycle_sondes, cycle_alertes, signe_de_vie)),
               asyncio.create_task(boucle(3600, cycle_hygiene)),
               asyncio.create_task(boucle(railway.PERIODE, cycle_railway)),
-              asyncio.create_task(boucle(railway.PERIODE, cycle_stats))]
+              asyncio.create_task(boucle(railway.PERIODE, cycle_stats)),
+              asyncio.create_task(boucle(900, cycle_cloudflare))]
     yield
     for t in taches:
         t.cancel()
@@ -420,6 +443,25 @@ def barre(cible, tranches, pas):
     return _cache[cle][1]
 
 
+def origine_visites(p, mesure):
+    """Une seule source par site, la plus juste d'abord : les additionner compterait deux fois la même personne."""
+    if visites.active(base, p["id"]):
+        return "code"
+    if any(j["visiteurs"] for j in (base.etat(f"cloudflare:{p['id']}") or {}).get("jours", [])):
+        return "cloudflare"
+    return "hebergeur" if p["jeton"] else "code" if mesure else None
+
+
+def visites_du_jour(p, origine, jour):
+    if origine == "cloudflare":
+        jours = cloudflare.sans_nos_controles(base, p["id"], base.etat(f"cloudflare:{p['id']}")["jours"][-1:])
+        return (jours[0]["visiteurs"], jours[0]["vues"]) if jours and jours[0]["jour"] == jour else (0, 0)
+    if not origine:
+        return None, None
+    return (base.un("SELECT COUNT(*) FROM visites WHERE plateforme=? AND jour=?", p["id"], jour),
+            base.un("SELECT SUM(n) FROM pages WHERE plateforme=? AND jour=?", p["id"], jour) or 0)
+
+
 A_MOI = "plateforme IN (SELECT id FROM plateformes WHERE proprietaire=?)"
 
 
@@ -438,7 +480,8 @@ def etat(compte: Compte):
         jeton = p["jeton"]
         releve_ok = jeton and base.etat(f"source:{pid}", {"echecs": 1})["echecs"] == 0  # sinon : inconnu, pas « aucune attaque »
         mesure = (base.etat(f"mesure:{pid}") or {}).get("vu")  # dernière visite comptée par le code collé sur le site
-        compte_visites = bool(jeton or mesure)
+        origine = origine_visites(p, mesure)
+        visiteurs, vues = visites_du_jour(p, origine, jour)
         fiches.append({
             "id": pid, "nom": p["nom"], "url": p["site"]["url"], "reglages": {"site": p["site"], "api": p["api"], "stats": p["stats"]},
             "preuve": p["preuve"], "code_preuve": None if p["preuve"] else plateformes.code_preuve(p),
@@ -450,9 +493,8 @@ def etat(compte: Compte):
             "securite": securite.bilan(base, p), "stats": base.etat(f"stats:{pid}"), "source_stats": base.etat(f"source_stats:{pid}"),
             "attaques": sum(e[1] != "requete" for e in memoire.recents(pid)) if releve_ok else None,
             "railway": jeton, "source": base.etat(f"source:{pid}"),
-            "mesure": mesure, "visites": compte_visites,
-            "visiteurs": base.un("SELECT COUNT(*) FROM visites WHERE plateforme=? AND jour=?", pid, jour) if compte_visites else None,
-            "vues": (base.un("SELECT SUM(n) FROM pages WHERE plateforme=? AND jour=?", pid, jour) or 0) if compte_visites else None,
+            "mesure": mesure, "visites": origine, "cloudflare": p["cf"], "source_cf": base.etat(f"source_cf:{pid}"),
+            "visiteurs": visiteurs, "vues": vues,
         })
     return {
         "maintenant": t, "dernier_cycle": int(marche["cycle"]), "internet": marche["internet"], "plateformes": fiches,
@@ -474,6 +516,8 @@ def detail(pid: str, compte: Compte, heures: int = 24):
     heures = min(max(heures, 1), 24 * config.RETENTION_JOURS)
     t = int(time.time())
     jour = time.strftime("%Y-%m-%d", time.localtime(t - heures * 3600))
+    origine = origine_visites(p, base.etat(f"mesure:{pid}"))
+    cf = base.etat(f"cloudflare:{pid}") if origine == "cloudflare" else None
     ev = memoire.recents(pid)
     suspects = {}
     for _, genre, ip, chemin, _ in ev:
@@ -486,9 +530,13 @@ def detail(pid: str, compte: Compte, heures: int = 24):
         "codes": {r["nom"]: r["n"] for r in base.lire(
             "SELECT nom, SUM(valeur) n FROM series WHERE plateforme=? AND nom LIKE '_xx' AND ts>? GROUP BY nom", pid, t - heures * 3600)},
         "p95": base.un("SELECT valeur FROM series WHERE plateforme=? AND nom='p95' ORDER BY ts DESC LIMIT 1", pid),
-        "visiteurs": base.lire("SELECT jour, COUNT(*) n FROM visites WHERE plateforme=? AND jour>=? GROUP BY jour ORDER BY jour", pid, jour),
-        "pages": base.lire("SELECT chemin, SUM(n) n FROM pages WHERE plateforme=? AND jour>=? GROUP BY chemin ORDER BY n DESC LIMIT 8", pid, jour),
-        **{cle: base.lire("SELECT nom, SUM(n) n FROM provenances WHERE plateforme=? AND genre=? AND jour>=? GROUP BY nom ORDER BY n DESC LIMIT 8", pid, genre, jour)
+        "pays": cf["pays"] if cf else {},
+        "menaces": [{"jour": j["jour"], "n": j["menaces"]} for j in cf["jours"]] if cf else [],
+        "visiteurs": [{"jour": j["jour"], "n": j["visiteurs"]} for j in cf["jours"]] if cf else base.lire(
+            "SELECT jour, COUNT(*) n FROM visites WHERE plateforme=? AND jour>=? GROUP BY jour ORDER BY jour", pid, jour),
+        "pages": [] if cf else base.lire("SELECT chemin, SUM(n) n FROM pages WHERE plateforme=? AND jour>=? GROUP BY chemin ORDER BY n DESC LIMIT 8", pid, jour),
+        **{cle: [] if cf else base.lire(
+            "SELECT nom, SUM(n) n FROM provenances WHERE plateforme=? AND genre=? AND jour>=? GROUP BY nom ORDER BY n DESC LIMIT 8", pid, genre, jour)
            for cle, genre in (("sources", "source"), ("appareils", "appareil"))},
         "attaques": base.lire(
             "SELECT date(ts, 'unixepoch', 'localtime') jour, CAST(SUM(valeur) AS INTEGER) n FROM series "
@@ -618,6 +666,52 @@ async def prouver(pid: str, taches: BackgroundTasks, compte: Compte):
     base.ecrire("UPDATE plateformes SET preuve=1 WHERE id=? AND proprietaire=? AND site=?", pid, compte["id"], p["site"]["url"])
     taches.add_task(hygiene, mien(pid, compte))
     return {"id": pid}
+
+
+class CleCloudflare(BaseModel):
+    cle: str = Field(min_length=1, max_length=300)
+
+
+@app.get("/api/plateformes/{pid}/domaine")
+async def lire_domaine(pid: str, compte: Compte):
+    p = mien(pid, compte)
+    cle, t = ("domaine", p["site"]["url"]), time.time()
+    if cle not in _cache or t - _cache[cle][0] > 600:
+        limiter_sites(compte)
+        _cache[cle] = (t, await cloudflare.domaine(p["site"]["url"]))
+    return _cache[cle][1]
+
+
+@app.post("/api/plateformes/{pid}/cloudflare")
+async def brancher_cloudflare(pid: str, saisie: CleCloudflare, compte: Compte):
+    p, cle = mien(pid, compte), saisie.cle.strip()
+    limiter_sites(compte)
+    couverts = []
+    try:
+        async with cloudflare.client_api() as c:
+            zone = await cloudflare.trouver_zone(c, cle, p["site"]["url"])
+            if not zone:
+                raise HTTPException(422, f"Cette clé ne donne pas accès à {plateformes.hote(p['site']['url'])}. "
+                                         "Vérifiez que ce domaine est dans votre compte Cloudflare.")
+            await cloudflare.relever(c, cle, zone)  # la clé permet-elle vraiment de lire les chiffres ?
+            # Une même clé couvre souvent plusieurs domaines : ne pas la redemander pour chaque site.
+            for autre in plateformes.lister(base, compte["id"]):
+                if autre["id"] == pid or (not autre["cf"]
+                                          and await cloudflare.trouver_zone(c, cle, autre["site"]["url"])):
+                    couverts.append(autre)
+    except cloudflare.ErreurCloudflare as e:
+        raise HTTPException(422, str(e)) from None
+    for autre in couverts:
+        plateformes.poser_cf(base, autre["id"], cle)
+    await asyncio.gather(*(relever_cloudflare(autre) for autre in couverts))
+    return {"sites": [autre["nom"] for autre in couverts]}
+
+
+@app.delete("/api/plateformes/{pid}/cloudflare")
+def debrancher_cloudflare(pid: str, compte: Compte):
+    mien(pid, compte)
+    plateformes.poser_cf(base, pid, "")
+    return {"ok": True}
 
 
 @app.delete("/api/plateformes/{pid}")

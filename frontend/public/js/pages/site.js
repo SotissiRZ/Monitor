@@ -1,5 +1,5 @@
 import { api } from "../api.js";
-import { badge, barreDispo, barres, brancherUtilisateurs, carte, carteAlerte, colonnes, historique, indicateur, lienExterne, mesurerVisites, monogramme, vide } from "../composants.js";
+import { badge, barreDispo, barres, brancherUtilisateurs, carte, carteAlerte, colonnes, etatCloudflare, historique, indicateur, lienExterne, mesurerVisites, monogramme, nomPays, vide } from "../composants.js";
 import { barreCourbes, heuresAffichees, ouvrirCourbes, rafraichirDirect } from "../courbes.js";
 import { el, ms, pastille, pct, tableau } from "../dom.js";
 import { cible, etat, reelles, situation } from "../etat.js";
@@ -24,18 +24,22 @@ function utilisateurs(p) {
     carte("Inscriptions par jour", colonnes(r.utilisateurs.par_jour, 30, "inscriptions"))];
 }
 
-function trafic(p, d) {
+function trafic(p, d, domaine) {
   const total = Object.values(d.codes).reduce((a, b) => a + b, 0), n = c => d.codes[c] || 0;
-  if (!p.visites) return [carte(null, mesurerVisites(p), "large"), ...utilisateurs(p)];
+  const cf = p.cloudflare && carte(null, etatCloudflare(p), "large");
+  if (!p.visites) return [cf || carte(null, mesurerVisites(p, domaine), "large"), ...utilisateurs(p)];
   return [
-    ...utilisateurs(p),
+    ...(p.reglages.stats ? utilisateurs(p) : []),
     carte("Visiteurs par jour (estimation)", d.visiteurs.length ? colonnes(d.visiteurs, 30, "visiteurs") : vide("inconnu", "Aucun visiteur relevé")),
-    carte("Pages les plus vues", d.pages.length ? barres(d.pages.map(v => [v.chemin, v.n])) : vide("inconnu", "Aucune page relevée")),
+    Object.keys(d.pays).length > 0 && carte("Pays d'où viennent les demandes", barres(Object.entries(d.pays).map(([c, v]) => [nomPays(c), v]))),
+    d.menaces.some(m => m.n) && carte("Menaces bloquées par jour", colonnes(d.menaces, 30, "menaces")),
+    p.visites !== "cloudflare" && carte("Pages les plus vues", d.pages.length ? barres(d.pages.map(v => [v.chemin, v.n])) : vide("inconnu", "Aucune page relevée")),
     d.sources.length > 0 && carte("D'où viennent-ils ?", barres(d.sources.map(v => [v.nom, v.n]))),
     d.appareils.length > 0 && carte("Sur quel appareil ?", barres(d.appareils.map(v => [v.nom, v.n]))),
-    !p.mesure && carte(null, mesurerVisites(p), "large"),
+    cf || !p.mesure && carte(null, mesurerVisites(p, domaine), "large"),
     p.railway && carte("Ce que reçoivent les visiteurs", total ? [barres([["Page affichée", n("2xx")], ["Envoyé vers une autre page", n("3xx")], ["Page introuvable ou refusée", n("4xx")], ["Panne du serveur", n("5xx"), "critique"]]),
-      el("p", { class: "doux" }, `95 % des visiteurs attendent moins de ${ms(d.p95)}.${d.services.tronque ? " Trafic élevé : chiffres partiels." : ""}`)] : vide("inconnu", "Aucune visite relevée"), "large")];
+      el("p", { class: "doux" }, `95 % des visiteurs attendent moins de ${ms(d.p95)}.${d.services.tronque ? " Trafic élevé : chiffres partiels." : ""}`)] : vide("inconnu", "Aucune visite relevée"), "large"),
+    ...(p.reglages.stats ? [] : utilisateurs(p))];
 }
 
 function securite(p, d) {
@@ -65,10 +69,14 @@ export function monter(z, pid, onglet = "performances") {
   z.replaceChildren(el("div", { class: "fixe avec-onglets" }, tete,
     el("nav", { class: "onglets", "aria-label": "Rubriques du site" }, onglets.map(([cle, nom]) => el("a", { href: `#/site/${pid}/${cle}`, "aria-current": cle === onglet ? "page" : null }, nom)))), chiffres, alertes, corps);
 
+  let domaine = null;
   async function charger() {
+    if (onglet === "trafic" && !domaine) domaine = await api(`/api/plateformes/${pid}/domaine`).catch(() => null);
     const d = await api(`/api/plateformes/${pid}?heures=${onglet === "performances" ? heuresAffichees() : 720}`), p = trouver();
     if (!p || !corps.isConnected) return;
-    if (onglet === "trafic") corps.replaceChildren(el("div", { class: "grille" }, trafic(p, d)));
+    // Ne pas effacer une clé en cours de saisie ni refermer ce qui est ouvert.
+    if ([...corps.querySelectorAll("input")].some(i => i.value) || corps.querySelector("details[open]")) return;
+    if (onglet === "trafic") corps.replaceChildren(el("div", { class: "grille" }, trafic(p, d, domaine)));
     else if (onglet === "securite") corps.replaceChildren(el("div", { class: "grille" }, securite(p, d)));
     else if (onglet === "performances") jours.replaceChildren(carte("En ligne sur 30 jours", el("div", { class: "pile" }, Object.entries(d.jours).map(([g, t]) => {
       const nom = { site: "Site", api: "Serveur" }[g];

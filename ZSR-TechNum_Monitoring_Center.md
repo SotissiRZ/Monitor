@@ -96,7 +96,9 @@ En option, pour chaque site : l'adresse de santé de son API, un texte qui doit 
 
 ### Visiteurs, quel que soit l'hébergeur
 
-Une ligne de code (`/m.js`) collée sur le site envoie chaque page vue à `POST /api/visite`. On en tire : visiteurs du jour, pages vues, provenance et type d'appareil. Ni cookie, ni adresse IP enregistrée. Seules les visites parties du domaine du site comptent, avec des limites contre les abus. Si le site a aussi un jeton Railway, les visiteurs ne sont pas comptés deux fois. Railway reste un complément facultatif : ressources, erreurs du serveur et attaques.
+**D'abord Cloudflare, sans toucher au site.** Une clé en lecture seule donne visiteurs, pages vues, pays et menaces. Monitor détecte où le nom de domaine est géré et adapte les étapes ; un domaine acheté ailleurs y reste, seuls ses serveurs de noms changent. Limites : chiffres du domaine entier, robots compris en partie. Une seule source est affichée par site : ligne de code, puis Cloudflare, puis hébergeur.
+
+**Sinon, une ligne à ajouter.** Une ligne de code (`/m.js`) collée sur le site envoie chaque page vue à `POST /api/visite`. On en tire : visiteurs du jour, pages vues, provenance et type d'appareil. Ni cookie, ni adresse IP enregistrée. Seules les visites parties du domaine du site comptent, avec des limites contre les abus. Si le site a aussi un jeton Railway, les visiteurs ne sont pas comptés deux fois. Railway reste un complément facultatif : ressources, erreurs du serveur et attaques.
 
 ## 5. Alertes
 
