@@ -1,11 +1,13 @@
 import asyncio
 import json
 import os
+import re
+import sqlite3
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, UTC
 
-os.environ.update(MOT_DE_PASSE="mot-de-passe-de-test")
+os.environ.update(MOT_DE_PASSE="mot-de-passe-de-test", COMPTE_ADMIN="admin@test.fr", BREVO_API_KEY="", ALERTE_EMAIL_DE="")
 import tempfile
 os.environ["DONNEES"] = tempfile.mkdtemp()
 
@@ -13,7 +15,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from app import alertes, config, courbes, main, plateformes, railway, securite, sondes, stats
+from app import alertes, comptes, config, courbes, main, plateformes, railway, reseau, securite, sondes, stats, visites
 from app.base import Base
 
 ZF = next(p for p in config.PLATEFORMES_INITIALES if p["id"] == "zinafast")
@@ -24,8 +26,22 @@ T = int(time.time())
 def base():
     b = Base(":memory:")
     plateformes.amorcer(b)
+    comptes.amorcer(b)
     b.ecrire("UPDATE plateformes SET jeton=? WHERE id='zinafast'", plateformes.chiffrer("x"))
     return b
+
+
+@pytest.fixture(autouse=True)
+def sans_limite():
+    comptes._essais.clear()
+
+
+def client(email="admin@test.fr", mdp="mot-de-passe-de-test"):
+    """Navigateur connecté. Un compte inconnu est créé."""
+    c = TestClient(main.app)  # sans « with » : la surveillance ne démarre pas
+    if c.post("/api/connexion", json={"email": email, "mot_de_passe": mdp}).status_code != 200:
+        assert c.post("/api/comptes", json={"email": email, "mot_de_passe": mdp, "prenom": "Zed", "nom": "Test"}).status_code == 201
+    return c
 
 
 def mesure(base, ts, ok, ms=300, cible="zinafast:site"):
@@ -156,15 +172,16 @@ def test_notification_reessayee_puis_vidée(base, monkeypatch):
     mesure(base, T - 60, 0); mesure(base, T, 0); passe(base)
     envois, reponses = [], ["panne Brevo", ""]
 
-    async def faux(sujet, texte):
+    async def faux(sujet, texte, a):
+        assert a == "admin@test.fr"
         envois.append(texte)
         return reponses.pop(0)
     monkeypatch.setattr(alertes, "envoyer", faux)
     monkeypatch.setattr(alertes, "email_configure", lambda: True)
     for _ in range(3):
         asyncio.run(alertes.notifier(base, T))
-    assert base.etat("envoi") == ""
-    assert len(envois) == 2 and "CRITIQUE" in envois[0] and "À faire" not in envois[0] and "➡️" in envois[0]
+    assert base.un("SELECT envoi FROM comptes") == ""
+    assert len(envois) == 2 and "URGENT" in envois[0] and "➡️ À faire" in envois[0]
 
 
 def test_acces():
@@ -176,14 +193,14 @@ def test_acces():
         assert c.get(url).status_code == 401
     assert c.post("/api/test-alerte").status_code == 401
     assert c.get("/api/etat", headers={"Cookie": "session=99999999999.faux"}).status_code == 401
-    assert c.post("/api/connexion", json={"mot_de_passe": "non"}).status_code == 403
-    assert c.post("/api/connexion", json={"mot_de_passe": "mot-de-passe-de-test"}).status_code == 200
+    assert c.post("/api/connexion", json={"email": "admin@test.fr", "mot_de_passe": "non"}).status_code == 403
+    c = client()
     assert len(c.get("/api/etat").json()["plateformes"]) == len(config.PLATEFORMES_INITIALES)
     assert c.get("/api/plateformes/zinafast?heures=168").status_code == 200
     assert c.get("/api/plateformes/inconnue").status_code == 404
     assert c.post("/api/test-alerte").status_code == 409
     for _ in range(12):
-        r = c.post("/api/connexion", json={"mot_de_passe": "non"})
+        r = c.post("/api/connexion", json={"email": "admin@test.fr", "mot_de_passe": "non"})
     assert r.status_code == 429
 
 
@@ -203,22 +220,21 @@ def test_gestion_des_sites(monkeypatch):
     monkeypatch.setattr(main, "relever_railway", rien)
     monkeypatch.setattr(railway, "verifier_jeton", rien)
     monkeypatch.setattr(plateformes, "normaliser", adresse)
-    main.essais.clear()
-    c = TestClient(main.app)
-    c.post("/api/connexion", json={"mot_de_passe": "mot-de-passe-de-test"})
+    c = client()
     fiche = {"nom": "Éduca Pro", "site": "https://educa.test/", "jeton": "secret-railway"}
     assert c.post("/api/plateformes", json=fiche).status_code == 409             # injoignable : on prévient
-    assert c.post("/api/plateformes", json={**fiche, "forcer": True}).json() == {"id": "educa-pro"}
-    assert c.post("/api/plateformes", json={**fiche, "forcer": True}).json() == {"id": "educa-pro-2"}
+    assert c.post("/api/plateformes", json={**fiche, "forcer": True}).status_code == 201
+    pid = c.post("/api/plateformes", json={**fiche, "forcer": True}).json()["id"]
+    assert re.fullmatch(r"educa-pro-[0-9a-f]{8}", pid)
     assert "secret-railway" not in c.get("/api/etat").text and "secret-railway" not in "\n".join(main.base.cx.iterdump())
-    assert plateformes.jeton(main.base, "educa-pro") == "secret-railway"
+    assert plateformes.jeton(main.base, pid) == "secret-railway"
     resultat.update(ok=True, detail="")
-    assert c.put("/api/plateformes/educa-pro", json={"nom": "Educa", "site": "https://educa.test/"}).status_code == 200
-    p = plateformes.trouver(main.base, "educa-pro")
+    assert c.put(f"/api/plateformes/{pid}", json={"nom": "Educa", "site": "https://educa.test/"}).status_code == 200
+    p = plateformes.trouver(main.base, pid)
     assert p["nom"] == "Educa" and p["jeton"]                                    # jeton vide : conservé
-    c.put("/api/plateformes/educa-pro", json={"nom": "Educa", "site": "https://educa.test/", "retirer_jeton": True})
-    assert not plateformes.trouver(main.base, "educa-pro")["jeton"]
-    for pid in ("educa-pro", "educa-pro-2"):
+    c.put(f"/api/plateformes/{pid}", json={"nom": "Educa", "site": "https://educa.test/", "retirer_jeton": True})
+    assert not plateformes.trouver(main.base, pid)["jeton"]
+    for pid in [p["id"] for p in c.get("/api/etat").json()["plateformes"] if p["id"].startswith("educa")]:
         assert c.delete(f"/api/plateformes/{pid}").status_code == 200
     assert main.base.un("SELECT COUNT(*) FROM mesures WHERE cible LIKE 'educa%'") == 0
 
@@ -284,18 +300,17 @@ def test_courbes(base):
 
 
 def test_api_courbes():
-    main.essais.clear()
     c = TestClient(main.app)
     url = "/api/plateformes/zinafast/courbes"
     assert c.get(url, params={"debut": T - 3600, "fin": T}).status_code == 401
-    c.post("/api/connexion", json={"mot_de_passe": "mot-de-passe-de-test"})
+    c = client()
     assert c.get(url, params={"debut": T - 3600, "fin": T}).json()["graphes"][0]["id"] == "reponse"
     assert c.get(url, params={"debut": T - 10, "fin": T}).status_code == 422
     assert c.get("/api/plateformes/inconnue/courbes", params={"debut": T - 3600, "fin": T}).status_code == 404
 
 
 def test_envoi_brevo(monkeypatch):
-    for nom, v in (("BREVO_API_KEY", "xkeysib-test"), ("ALERTE_EMAIL_DE", "alertes@zsr.test"), ("ALERTE_EMAIL_A", "a@zsr.test, b@zsr.test,")):
+    for nom, v in (("BREVO_API_KEY", "xkeysib-test"), ("ALERTE_EMAIL_DE", "alertes@zsr.test")):
         monkeypatch.setenv(nom, v)
     recues, reponse = [], httpx.Response(201, json={"messageId": "1"})
     vrai = httpx.AsyncClient
@@ -304,12 +319,12 @@ def test_envoi_brevo(monkeypatch):
         recues.append(requete)
         return reponse
     monkeypatch.setattr(alertes.httpx, "AsyncClient", lambda **kw: vrai(transport=httpx.MockTransport(repondre), **kw))
-    assert alertes.email_configure() and asyncio.run(alertes.envoyer("Sujet", "<b>chemin</b>")) == ""
+    assert alertes.email_configure() and asyncio.run(alertes.envoyer("Sujet", "<b>chemin</b>", "a@zsr.test")) == ""
     corps = json.loads(recues[0].content)
     assert recues[0].headers["api-key"] == "xkeysib-test" and str(recues[0].url) == "https://api.brevo.com/v3/smtp/email"
-    assert corps["to"] == [{"email": "a@zsr.test"}, {"email": "b@zsr.test"}] and "<b>" not in corps["htmlContent"]
+    assert corps["to"] == [{"email": "a@zsr.test"}] and "<b>" not in corps["htmlContent"]
     reponse = httpx.Response(401, json={"message": "Key not found"})
-    erreur = asyncio.run(alertes.envoyer("Sujet", "x"))
+    erreur = asyncio.run(alertes.envoyer("Sujet", "x", "a@zsr.test"))
     assert "Key not found" in erreur and "xkeysib" not in erreur
 
 
@@ -317,12 +332,11 @@ def test_comparaison_et_barres(base):
     for pid in ("discame", "zinafast"):
         for i in range(5):
             mesure(base, T - i * 60, 1, 200, f"{pid}:site")
-    g = courbes.comparer(base, T - 3600, T)["graphes"][0]
+    g = courbes.comparer(base, 1, T - 3600, T)["graphes"][0]
     assert {s["nom"]: (s["stats"] or {}).get("moy") for s in g["series"]} == {"Ticket Roogo": None, "Discame": 200, "ZinaFast": 200, "SiraGo": None}
-    main.essais.clear()
     c = TestClient(main.app)
     assert c.get("/api/comparaison", params={"debut": T - 3600, "fin": T}).status_code == 401
-    c.post("/api/connexion", json={"mot_de_passe": "mot-de-passe-de-test"})
+    c = client()
     assert c.get("/api/comparaison", params={"debut": T - 3600, "fin": T}).status_code == 200
     cible = c.get("/api/etat").json()["plateformes"][0]["cibles"][0]
     assert len(cible["barre"]) == 24 and len(c.get("/api/plateformes/zinafast").json()["jours"]["site"]) == 30
@@ -330,11 +344,11 @@ def test_comparaison_et_barres(base):
 
 # ---------- Audit de sécurité ----------
 
-def audit(monkeypatch, repondre):
+def audit(monkeypatch, repondre, preuve=True, api="https://api.ex.test/sante"):
     """Lance l'audit contre un faux site ; `repondre(requête)` rend une réponse httpx."""
     monkeypatch.setattr(securite, "client", lambda **kw: httpx.AsyncClient(transport=httpx.MockTransport(repondre), follow_redirects=kw["follow_redirects"]))
     monkeypatch.setattr(securite, "_accepte_ancien_tls", lambda hote: hote.startswith("api."))
-    p = {"site": {"url": "https://www.ex.test/"}, "api": {"url": "https://api.ex.test/sante"}}
+    p = {"site": {"url": "https://www.ex.test/"}, "api": {"url": api}, "preuve": preuve}
     return {c["id"]: c for c in asyncio.run(securite.auditer(p))}
 
 
@@ -368,7 +382,7 @@ def test_audit_site_mal_protege(monkeypatch):
     assert {i for i, c in r.items() if c["ton"] == "haute"} == {"https", "cors"}
     assert {i for i, c in r.items() if c["ton"] == "moyenne"} == set(r) - {"fichiers", "cles", "debug", "https", "cors"}
     assert cle not in json.dumps(r) and "abc" not in json.dumps(r)               # jamais la valeur du secret
-    assert all(c["corriger"] for c in r.values())
+    assert all(c["corriger"] and c["technique"] for c in r.values())
 
 
 def test_audit_site_sain(monkeypatch):
@@ -449,19 +463,17 @@ def test_cle_enregistree_jamais_envoyee_ailleurs(monkeypatch):
     for objet, nom, f in ((sondes, "controler", mesure_ok), (main, "hygiene", rien), (main, "relever_stats", rien),
                           (stats, "lire", rien), (plateformes, "normaliser", adresse)):
         monkeypatch.setattr(objet, nom, f)
-    main.essais.clear()
-    c = TestClient(main.app)
-    c.post("/api/connexion", json={"mot_de_passe": "mot-de-passe-de-test"})
+    c = client()
     f = {"nom": "Boutik", "site": "https://b.test/", "stats": "https://b.test/s/"}
     assert c.post("/api/plateformes", json=f).status_code == 422
-    assert c.post("/api/plateformes", json={**f, "cle_stats": "cle-tres-secrete"}).status_code == 201
-    assert "cle-tres-secrete" not in c.get("/api/etat").text and plateformes.cle_stats(main.base, "boutik") == "cle-tres-secrete"
-    assert c.put("/api/plateformes/boutik", json=f).status_code == 200           # même adresse : clé conservée
-    assert plateformes.cle_stats(main.base, "boutik") == "cle-tres-secrete"
-    assert c.put("/api/plateformes/boutik", json={**f, "stats": "https://pirate.test/"}).status_code == 422
-    assert c.put("/api/plateformes/boutik", json={**f, "stats": ""}).status_code == 200
-    assert main.base.un("SELECT cle_stats FROM plateformes WHERE id='boutik'") == ""
-    c.delete("/api/plateformes/boutik")
+    pid = c.post("/api/plateformes", json={**f, "cle_stats": "cle-tres-secrete"}).json()["id"]
+    assert "cle-tres-secrete" not in c.get("/api/etat").text and plateformes.cle_stats(main.base, pid) == "cle-tres-secrete"
+    assert c.put(f"/api/plateformes/{pid}", json=f).status_code == 200           # même adresse : clé conservée
+    assert plateformes.cle_stats(main.base, pid) == "cle-tres-secrete"
+    assert c.put(f"/api/plateformes/{pid}", json={**f, "stats": "https://pirate.test/"}).status_code == 422
+    assert c.put(f"/api/plateformes/{pid}", json={**f, "stats": ""}).status_code == 200
+    assert main.base.un("SELECT cle_stats FROM plateformes WHERE id=?", pid) == ""
+    c.delete(f"/api/plateformes/{pid}")
 
 
 def test_page_anti_robots_n_est_pas_une_panne(base, monkeypatch):
@@ -481,8 +493,267 @@ def test_page_anti_robots_n_est_pas_une_panne(base, monkeypatch):
 
     # L'audit ne note pas la page anti-robots : le dernier résultat connu reste, une seule fois signalé.
     ancien = [{"id": "entetes", "nom": "E", "ton": "moyenne", "court": "4 sur 6", "texte": "Manquants.", "corriger": ""}]
-    audit = asyncio.run(securite.auditer({"site": {"url": "https://x.test/"}, "api": None}))
+    audit = asyncio.run(securite.auditer({"site": {"url": "https://x.test/"}, "api": None, "preuve": True}))
     assert {c["id"]: c["ton"] for c in audit}["entetes"] == "inconnu"
     for _ in range(2):
         ancien = [c for c in securite.completer(audit, ancien) if c["id"] == "entetes"]
     assert ancien[0]["ton"] == "moyenne" and ancien[0]["texte"] == "Manquants. (dernier résultat connu)"
+
+
+# ---------- Comptes ----------
+
+@pytest.fixture
+def sans_reseau(monkeypatch):
+    async def ok(url, attendu=None):
+        return {"ok": True, "code": 200, "ms": 5, "detail": ""}
+
+    async def rien(*_):
+        return None
+
+    async def adresse(url):
+        return url
+    for objet, nom, f in ((sondes, "controler", ok), (main, "hygiene", rien), (plateformes, "normaliser", adresse)):
+        monkeypatch.setattr(objet, nom, f)
+
+
+def test_un_compte_ne_voit_ni_ne_touche_les_sites_des_autres(sans_reseau):
+    a, b = client("awa@test.fr", "cinq-girafes-bleues"), client("ben@test.fr", "quatre-lampes-vertes")
+    f = {"nom": "Secret Awa", "site": "https://awa.test/"}
+    pid = a.post("/api/plateformes", json=f).json()["id"]
+    main.base.ecrire("INSERT INTO alertes(cle,plateforme,gravite,titre,debut) VALUES('x',?,'haute','Secret Awa : panne',?)", pid, T)
+    aid = main.base.un("SELECT id FROM alertes WHERE plateforme=?", pid)
+    main.base.ecrire("INSERT INTO alertes(cle,plateforme,gravite,titre,debut,fin) VALUES('y',?,'haute','Secret Awa : finie',?,?)", pid, T, T)
+    p = {"debut": T - 3600, "fin": T}
+    for autre in (b, client()):                                                  # le responsable du service non plus
+        for r in (autre.get(f"/api/plateformes/{pid}"), autre.get(f"/api/plateformes/{pid}/courbes", params=p),
+                  autre.put(f"/api/plateformes/{pid}", json=f), autre.post(f"/api/plateformes/{pid}/preuve"), autre.delete(f"/api/plateformes/{pid}")):
+            assert r.status_code == 404
+        autre.post(f"/api/alertes/{aid}/acquitter")
+        assert "awa" not in (autre.get("/api/etat").text + autre.get("/api/comparaison", params=p).text).lower()
+    assert main.base.un("SELECT acquittee FROM alertes WHERE id=?", aid) == 0
+    a.post(f"/api/alertes/{aid}/acquitter")
+    assert main.base.un("SELECT acquittee FROM alertes WHERE id=?", aid) == 1
+    d = a.get("/api/etat").json()
+    assert [x["id"] for x in d["plateformes"]] == [pid] and len(d["alertes"]) == len(d["journal"]) == 1 and d["service"] is None
+
+    assert a.post("/api/compte/supprimer", json={"mot_de_passe": "faux"}).status_code == 403
+    assert a.post("/api/compte/supprimer", json={"mot_de_passe": "cinq-girafes-bleues"}).status_code == 200
+    assert a.get("/api/etat").status_code == 401 and "awa" not in "\n".join(main.base.cx.iterdump()).lower()
+    assert client().post("/api/compte/supprimer", json={"mot_de_passe": "mot-de-passe-de-test"}).status_code == 409
+
+
+def test_toutes_les_routes_exigent_un_compte():
+    """Une route ajoutée plus tard sans protection fait échouer ce test."""
+    publiques = {"/sante", "/api/visite", "/api/acces",
+                 "/api/connexion", "/api/deconnexion", "/api/comptes", "/api/comptes/lien", "/api/comptes/lien/verifier", "/api/comptes/mot-de-passe"}
+    vues, c = 0, TestClient(main.app)
+    for route in main.app.routes:
+        if route.path not in publiques:
+            for methode in route.methods - {"HEAD"}:
+                vues += 1
+                assert c.request(methode, route.path.format(pid="zinafast", aid=1)).status_code == 401, route.path
+    assert vues >= 13
+
+
+def test_nombre_de_sites_limite(sans_reseau, monkeypatch):
+    monkeypatch.setattr(comptes, "SITES_MAX", 2)
+    c = client("max@test.fr", "sept-cerises-rouges")
+    codes = [c.post("/api/plateformes", json={"nom": "S", "site": "https://s.test/"}).status_code for _ in range(3)]
+    assert codes == [201, 201, 403]
+
+
+@pytest.mark.parametrize("email,mdp", [("pas-une-adresse", "cinq-girafes-bleues"), ("a@b.fr", "court"), ("a@b.fr", "aaaaaaaaaaaa"),
+                                       ("a@b.fr", "motdepasse123"), ("a@b.fr,c@d.fr", "cinq-girafes-bleues")])
+def test_inscription_refusee(email, mdp):
+    assert TestClient(main.app).post("/api/comptes", json={"email": email, "mot_de_passe": mdp, "prenom": "A", "nom": "B"}).status_code == 422
+
+
+def test_inscription_par_lien(monkeypatch):
+    recus = []
+
+    async def envoyer(sujet, texte, a):
+        recus.append((a, texte))
+        return ""
+    monkeypatch.setattr(alertes, "envoyer", envoyer)
+    monkeypatch.setattr(alertes, "email_configure", lambda: True)
+    c = TestClient(main.app)
+    assert c.post("/api/comptes", json={"email": "lea@test.fr", "mot_de_passe": "cinq-girafes-bleues", "prenom": "Léa", "nom": "B"}).status_code == 409   # adresse non prouvée
+    r = [c.post("/api/comptes/lien", json={"email": e}) for e in ("Lea@test.fr", "admin@test.fr")]
+    assert r[0].status_code == 200 and r[0].json() == r[1].json()                # ne dit pas qui a un compte
+    a, texte = recus[0]
+    jeton = re.search(r"#/lien/(\S+)", texte)[1]
+    assert a == "lea@test.fr" and jeton not in "\n".join(main.base.cx.iterdump())
+    url = "/api/comptes/mot-de-passe"
+    verifier = "/api/comptes/lien/verifier"
+    assert c.post(verifier, json={"jeton": jeton}).json() == {"email": "lea@test.fr", "nouveau": True}
+    qui = {"jeton": jeton, "prenom": " Léa ", "nom": "Ouédraogo"}
+    assert c.post(url, json={**qui, "mot_de_passe": "court"}).status_code == 422  # le lien reste valable
+    assert c.post(url, json={"jeton": jeton, "mot_de_passe": "cinq-girafes-bleues"}).status_code == 422                       # nom demandé
+    assert c.post(url, json={**qui, "mot_de_passe": "cinq-girafes-bleues"}).status_code == 200
+    assert c.post(verifier, json={"jeton": jeton}).status_code == 410
+    assert c.get("/api/etat").json()["compte"]["prenom"] == "Léa"
+    assert c.put("/api/compte", json={"prenom": "Léa", "nom": " "}).status_code == 422
+    c.put("/api/compte", json={"alertes": False})
+    c.put("/api/compte", json={"prenom": "Léa", "nom": "Zongo"})
+    assert (lambda x: (x["nom"], x["alertes"]))(c.get("/api/etat").json()["compte"]) == ("Zongo", False)
+    assert c.get("/api/etat").json()["compte"]["verifie"] is True
+    assert c.post(url, json={"jeton": jeton, "mot_de_passe": "six-girafes-bleues"}).status_code == 410                        # une seule fois
+    assert c.post(url, json={"jeton": "faux", "mot_de_passe": "six-girafes-bleues"}).status_code == 410
+    autre = client("lea@test.fr", "cinq-girafes-bleues")
+    assert c.post("/api/compte/mot-de-passe", json={"actuel": "cinq-girafes-bleues", "nouveau": "huit-girafes-roses"}).status_code == 200
+    assert c.get("/api/etat").status_code == 200 and autre.get("/api/etat").status_code == 401                                # autres sessions fermées
+    perime = comptes.creer_lien(main.base, "lea@test.fr")
+    main.base.ecrire("UPDATE liens SET expire=?", T - 1)
+    assert c.post(url, json={"jeton": perime, "mot_de_passe": "six-girafes-bleues"}).status_code == 410
+    monkeypatch.setattr(alertes, "email_configure", lambda: False)
+    monkeypatch.setattr(config, "SUR_RAILWAY", True)
+    assert c.get("/api/acces").json() == {"inscription": "fermee"}
+
+
+def test_alertes_envoyees_a_chaque_proprietaire(base, monkeypatch):
+    recus = []
+
+    async def envoyer(sujet, texte, a):
+        recus.append((a, texte))
+        return ""
+    monkeypatch.setattr(alertes, "envoyer", envoyer)
+    monkeypatch.setattr(alertes, "email_configure", lambda: True)
+    for i, (email, verifie, voulu) in enumerate((("lea@t.fr", 1, 1), ("non-confirme@t.fr", 0, 1), ("muet@t.fr", 1, 0))):
+        cid = comptes.creer(base, email, "x", verifie)["id"]
+        base.ecrire("UPDATE comptes SET alertes=? WHERE id=?", voulu, cid)
+        base.ecrire("INSERT INTO plateformes(id,nom,site,proprietaire) VALUES(?,?,?,?)", f"s{i}", f"Site{i}", "https://s.test/", cid)
+        mesure(base, T - 60, 0, cible=f"s{i}:site"); mesure(base, T, 0, cible=f"s{i}:site")
+    mesure(base, T - 60, 0); mesure(base, T, 0)
+    passe(base)
+    asyncio.run(alertes.notifier(base, T))
+    d = dict(recus)
+    assert d.keys() == {"admin@test.fr", "lea@t.fr"}
+    assert "Site0" in d["lea@t.fr"] and "ZinaFast" not in d["lea@t.fr"] and "Site0" not in d["admin@test.fr"]
+
+
+def test_ancienne_base_rattachee_au_responsable(tmp_path):
+    cx = sqlite3.connect(tmp_path / "v1.db")
+    cx.execute("CREATE TABLE plateformes(id TEXT PRIMARY KEY, nom TEXT, site TEXT, attendu_site TEXT, api TEXT, attendu_api TEXT, jeton TEXT DEFAULT '')")
+    cx.execute("INSERT INTO plateformes VALUES('a','A','https://a.test/','','','','')")
+    cx.execute("CREATE TABLE comptes(id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT UNIQUE, mdp TEXT, cree INTEGER, verifie INTEGER, "
+               "admin INTEGER, alertes INTEGER DEFAULT 1, envoi TEXT DEFAULT '')")      # comptes créés avant le prénom et le nom
+    cx.commit(); cx.close()
+    b = Base(tmp_path / "v1.db")
+    for _ in range(2):                                                           # un redémarrage ne change rien
+        comptes.amorcer(b)
+    assert b.un("SELECT COUNT(*) FROM comptes") == 1 and plateformes.lister(b, 1)[0]["preuve"]
+    assert comptes.identifier(b, "admin@test.fr", "mot-de-passe-de-test")["admin"]
+    b.cx.close()
+
+
+# ---------- Réseau et propriété ----------
+
+def test_connexion_vers_un_reseau_interne_refusee(monkeypatch):
+    """Couvre le domaine qui change d'adresse et la redirection : le contrôle se fait à la connexion."""
+    for ip in ("127.0.0.1", "10.0.0.5", "169.254.169.254", "::1", "fd12::1"):
+        monkeypatch.setattr(reseau.socket, "getaddrinfo", lambda *a, _ip=ip, **k: [(0, 0, 0, "", (_ip, 443))])
+        r = asyncio.run(sondes.controler("https://piege.test/"))
+        assert not r["ok"] and r["code"] == 0 and r["ms"] < 5000
+        with pytest.raises(PermissionError):
+            reseau.connecter("piege.test")
+
+    async def essai():
+        async with reseau.client() as c:
+            await c.get("https://piege.test/")
+    with pytest.raises(httpx.ConnectError, match="non publique"):
+        asyncio.run(essai())
+
+
+def test_audit_limite_sans_preuve(monkeypatch):
+    chemins = []
+
+    def repondre(q):
+        chemins.append((q.url.host, q.url.path))
+        return httpx.Response(200, text="<html>", json=None) if q.url.host != "dns.google" else httpx.Response(200, json={"Status": 3})
+    r = audit(monkeypatch, repondre, preuve=False)
+    assert set(r) == securite.POUR_TOUS and {c for h, c in chemins if h != "dns.google"} == {"/"}
+    chemins.clear()
+    audit(monkeypatch, repondre, api="https://victime.test/")                     # la preuve d'un site ne vaut pas pour un autre
+    assert "victime.test" not in {h for h, _ in chemins}
+
+
+def test_preuve_de_propriete(monkeypatch):
+    p = {"proprietaire": 1, "site": {"url": "https://www.ex.test/"}, "api": None}
+    code, pages, txt = plateformes.code_preuve(p), {}, []
+    assert code != plateformes.code_preuve({**p, "proprietaire": 2})             # le code d'un autre compte ne sert à rien
+
+    def repondre(q):
+        if q.url.host == "dns.google":
+            return httpx.Response(200, json={"Status": 0, "Answer": [{"type": 16, "data": f'"{t}"'} for t in txt]})
+        return pages.get((q.url.host, q.url.path), httpx.Response(404))
+    monkeypatch.setattr(securite, "client", lambda **kw: httpx.AsyncClient(transport=httpx.MockTransport(repondre), **kw))
+
+    def prouve():
+        return asyncio.run(securite.prouver(p))
+    assert not prouve()
+    balise = f'<META name="monitor-verification" content="{code}">'
+    for cle, texte, attendu in ((("www.ex.test", "/monitor.txt"), code + "\n", True), (("www.ex.test", "/monitor.txt"), f"<p>{code}</p>", False),
+                                (("www.ex.test", "/"), balise, True), (("www.ex.test", "/"), f"<p>{code}</p>", False)):
+        pages.clear()
+        pages[cle] = httpx.Response(200, text=texte)
+        assert prouve() is attendu, texte
+    pages.clear()
+    pages.update({("www.ex.test", "/"): httpx.Response(302, headers={"location": "https://pirate.test/"}), ("pirate.test", "/"): httpx.Response(200, text=balise)})
+    assert not prouve()
+    txt.append(f"monitor-verification={code}")
+    assert prouve()
+
+
+def test_changer_de_domaine_annule_la_preuve(sans_reseau):
+    c = client("zoe@test.fr", "neuf-tortues-lentes")
+    pid = c.post("/api/plateformes", json={"nom": "Z", "site": "https://z.test/"}).json()["id"]
+    assert c.get("/api/etat").json()["plateformes"][0]["code_preuve"].startswith("monitor-")
+    main.base.ecrire("UPDATE plateformes SET preuve=1 WHERE id=?", pid)
+    c.put(f"/api/plateformes/{pid}", json={"nom": "Z", "site": "https://www.z.test/accueil"})
+    assert plateformes.trouver(main.base, pid)["preuve"]
+    c.put(f"/api/plateformes/{pid}", json={"nom": "Z", "site": "https://victime.test/"})
+    assert not plateformes.trouver(main.base, pid)["preuve"]
+
+
+def test_visites_comptees_chez_tout_hebergeur():
+    pid, ua = "discame", "Mozilla/5.0 (iPhone) Mobile"
+    c = TestClient(main.app)
+    origine = "https://" + plateformes.hote(plateformes.trouver(main.base, pid)["site"]["url"])
+
+    def visite(page="/", venu="", site=pid, origine=origine, ua=ua):
+        r = c.post("/api/visite", content=json.dumps({"s": site, "p": page, "r": venu}), headers={"Origin": origine, "User-Agent": ua})
+        assert (r.status_code, r.content) == (204, b"")
+
+    visite(venu="www.google.com")
+    visite("/produits?email=a@b.fr", None)
+    visite(ua="Mozilla/5.0 Windows")
+    # Rien de ceci ne compte : autre site, robot, site inconnu, message abîmé ou énorme.
+    visite(origine="https://pirate.example")
+    visite(origine="https://faux" + origine[8:])
+    visite(ua="Googlebot")
+    visite(site="inconnu")
+    for corps in (b"", b"[]", b"{}", b'{"s":1,"p":"/"}', b"x" * 5000):
+        assert c.post("/api/visite", content=corps, headers={"Origin": origine, "User-Agent": ua}).status_code == 204
+    admin = client()
+    p = next(x for x in admin.get("/api/etat").json()["plateformes"] if x["id"] == pid)
+    assert (p["visites"], p["visiteurs"], p["vues"], p["railway"]) == (True, 2, 3, False)
+    d = admin.get(f"/api/plateformes/{pid}").json()
+    assert {x["chemin"]: x["n"] for x in d["pages"]} == {"/": 2, "/produits": 1}
+    assert {x["nom"]: x["n"] for x in d["sources"]} == {"google.com": 1, "Accès direct": 1}
+    assert {x["nom"]: x["n"] for x in d["appareils"]} == {"Téléphone ou tablette": 1, "Ordinateur": 1}
+    assert "a@b.fr" not in "\n".join(main.base.cx.iterdump())
+
+
+def test_visites_pas_comptees_deux_fois(base):
+    visites.noter(base, ZF, "/", "", "1.1.1.1", "Mozilla/5.0")
+    fin = T // 300 * 300 + 300
+    railway.analyser(base, railway.Memoire(), ZF, [log(1), log(2, ip="9.9.9.9")], fin - 600, fin)
+    assert base.un("SELECT COUNT(*) FROM visites") == 1 and base.un("SELECT SUM(n) FROM pages") == 1
+    assert base.un("SELECT SUM(valeur) FROM series WHERE nom='2xx'") == 2  # le trafic, lui, reste mesuré
+
+
+def test_visites_nombre_de_pages_limite(base, monkeypatch):
+    monkeypatch.setattr(visites, "PAGES_MAX", 3)
+    for i in range(6):
+        visites.noter(base, ZF, f"/{i}", None, "1.1.1.1", "Mozilla/5.0")
+    assert {r["chemin"]: r["n"] for r in base.lire("SELECT chemin,n FROM pages")} == {"/0": 1, "/1": 1, "/2": 1, "(autres pages)": 3}

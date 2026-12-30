@@ -1,10 +1,12 @@
 # Monitor
 
-Surveillance des plateformes ZSR-TechNum. Besoins et seuils : [cahier des charges](ZSR-TechNum_Monitoring_Center.md).
+Surveille des sites web et prévient par e-mail. Chacun crée son compte et ajoute ses sites. Besoins et seuils : [cahier des charges](ZSR-TechNum_Monitoring_Center.md).
 
 ```text
 backend/    Python (FastAPI) : contrôles, alertes, API, SQLite
   plateformes.yml     sites du premier démarrage et seuils d'alerte
+  app/comptes.py      comptes, sessions, liens par e-mail
+  app/reseau.py       connexions sortantes : jamais vers un réseau interne
   app/plateformes.py  sites gérés depuis l'interface
   app/sondes.py     contrôles externes      app/railway.py   collecte Railway
   app/alertes.py    règles et envois        app/main.py      boucles et API
@@ -17,27 +19,36 @@ frontend/   Interface sans étape de compilation, servie par Caddy, qui relaie /
 ## Essayer sur le PC
 
 ```powershell
-Copy-Item backend/.env.example backend/.env   # puis renseigner MOT_DE_PASSE
+Copy-Item backend/.env.example backend/.env   # puis renseigner MOT_DE_PASSE et COMPTE_ADMIN
 docker compose up -d --build
 ```
 
-Ouvrir <http://localhost:8080>. Ne pas laisser tourner une copie locale avec les mêmes jetons d'alerte que la production : chaque message arriverait en double.
+Ouvrir <http://localhost:8080> et se connecter avec l'adresse `COMPTE_ADMIN` et `MOT_DE_PASSE`. Ne pas laisser tourner une copie locale avec les mêmes jetons d'alerte que la production : chaque message arriverait en double.
 
 ## Mettre en ligne sur Railway
 
 1. Pousser ce dépôt sur GitHub (privé), puis créer un projet Railway.
 2. **Service `backend`** : Root Directory `/backend`. Ajouter un volume monté sur `/data`. Variables : celles de `backend/.env.example`, plus `PORT=8000`. Ne pas générer de domaine.
 3. **Service `frontend`** : Root Directory `/frontend`. Variable `BACKEND_URL=http://${{backend.RAILWAY_PRIVATE_DOMAIN}}:8000`. Générer un domaine.
-4. Ouvrir le domaine et suivre les connexions à brancher dans « Réglages ».
+4. Renseigner `ADRESSE_PUBLIQUE` avec ce domaine sur le backend, puis ouvrir le site et suivre « Administration du service » dans « Réglages ».
 
 Garder **une seule instance** du backend : deux enverraient les alertes en double.
 
 | À brancher | Comment |
 |---|---|
-| E-mail (Brevo) | Valider l'expéditeur dans Brevo, créer une clé API (`xkeysib-…`, pas la clé SMTP), remplir `BREVO_API_KEY`, `ALERTE_EMAIL_DE` et `ALERTE_EMAIL_A`, relancer, puis « Tester les alertes » dans « Réglages » |
+| E-mail (Brevo) | Valider l'expéditeur dans Brevo, créer une clé API (`xkeysib-…`, pas la clé SMTP), remplir `BREVO_API_KEY` et `ALERTE_EMAIL_DE`, relancer, puis « Envoyer un essai » dans « Réglages » |
 | Signe de vie | healthchecks.io : période 1 min, délai de grâce 5 min, copier l'URL de ping |
 | Utilisateurs | Installer le connecteur sur chaque site : [connecteurs/django](connecteurs/django/README.md) |
-| Trafic et ressources (Railway) | Dans chaque projet Railway : Settings > Tokens, environnement production. Le saisir dans « Modifier », sur la page du site |
+| Visiteurs, chez tout hébergeur | Coller sur le site la ligne donnée par son onglet « Visiteurs ». Demande un Monitor en ligne, avec `ADRESSE_PUBLIQUE` |
+| En plus, si le site est chez Railway : ressources, erreurs et attaques | Dans chaque projet Railway : Settings > Tokens, environnement production. Le saisir dans « Modifier », sur la page du site |
+
+## Comptes
+
+- **Responsable** : créé au premier démarrage à partir de `COMPTE_ADMIN`. Il reçoit les sites déjà surveillés. Il ne voit pas les sites des autres.
+- **Inscription** : par un lien envoyé par e-mail. Sans Brevo, elle est directe sur un PC et fermée en ligne, faute de pouvoir vérifier l'adresse.
+- **`MOT_DE_PASSE` chiffre aussi les clés Railway.** Changer le mot de passe du compte dans l'interface ne le modifie pas. Le garder.
+- **Preuve de propriété** : la recherche de failles ne se fait que sur un site dont le compte a publié le code (balise, fichier `monitor.txt` ou enregistrement TXT). Les sites du responsable en sont dispensés.
+- Toute nouvelle route doit exiger un compte et passer par `mien()` : deux tests échouent sinon.
 
 ## Développer
 

@@ -1,6 +1,6 @@
 # Monitor — Cahier des charges
 
-Version 2.0 — 30 décembre 2026. Remplace la version 1.0, conservée dans [docs/cdc-v1.0-archive.md](docs/cdc-v1.0-archive.md).
+Version 3.0 — 30 décembre 2026. Ouverture au public. Remplace la version 1.0, conservée dans [docs/cdc-v1.0-archive.md](docs/cdc-v1.0-archive.md).
 
 ## 1. L'essentiel
 
@@ -10,7 +10,7 @@ Monitor répond à trois questions, dans cet ordre :
 2. **Sinon, que faut-il faire ?** Chaque alerte indique le problème, sa gravité et l'action à mener.
 3. **Comment évoluent mes plateformes ?** Performances, visiteurs, ressources et sécurité, plateforme par plateforme.
 
-Le tableau de bord est en ligne, protégé par mot de passe. Les alertes arrivent par e-mail, envoyées avec Brevo, sans avoir à le consulter.
+Monitor est ouvert à tous : chacun crée un compte gratuit et surveille jusqu'à 10 sites. Personne ne voit les sites des autres. Les textes évitent les termes techniques ; le détail utile à un développeur est donné à part. Les alertes arrivent par e-mail, envoyées avec Brevo, sans avoir à le consulter.
 
 | Plateforme | Site | API contrôlée |
 |---|---|---|
@@ -21,6 +21,21 @@ Le tableau de bord est en ligne, protégé par mot de passe. Les alertes arriven
 Ces trois sites sont présents au premier démarrage. **Tout autre site s'ajoute depuis l'interface**, avec « + Ajouter un site » : un nom et une adresse suffisent. L'adresse est vérifiée avant l'enregistrement et les mesures commencent aussitôt.
 
 En option, pour chaque site : l'adresse de santé de son API, un texte qui doit apparaître dans la page, et son jeton Railway. Un site hébergé ailleurs que sur Railway est surveillé aussi, sans les mesures marquées « Jeton » au § 4.
+
+### Comptes et ouverture au public
+
+| Règle | Détail |
+|---|---|
+| Inscription | Lien reçu par e-mail, valable 2 heures et une seule fois. La réponse ne dit jamais si une adresse a déjà un compte |
+| Identité | Prénom et nom demandés à l'inscription, modifiables dans Réglages |
+| Mot de passe | Saisi deux fois, 10 caractères minimum, enregistré sous forme d'empreinte (scrypt). En changer ferme les autres sessions |
+| Cloisonnement | Un site, ses alertes et ses courbes ne sont visibles que de son propriétaire, responsable du service compris |
+| Alertes | Envoyées à l'adresse du compte, une fois confirmée. Désactivables |
+| Suppression | Efface le compte, ses sites et leur historique |
+| Abus | Essais de connexion, inscriptions et ajouts de sites limités. Aucune connexion possible vers un réseau interne |
+| Sécurité | Certificat, cadenas, protections du navigateur et e-mails pour tous. La recherche de failles demande de prouver que le site est à soi |
+
+**Avant l'ouverture en ligne** : Brevo configuré, `ADRESSE_PUBLIQUE` renseignée, mentions légales et politique de confidentialité rédigées.
 
 ## 2. Ce qui change par rapport à la version 1.0
 
@@ -39,7 +54,7 @@ En option, pour chaque site : l'adresse de santé de son API, un texte qui doit 
 ## 3. Architecture
 
 ```text
- Navigateur ──HTTPS + mot de passe──> FRONTEND (Caddy : interface)
+ Navigateur ──HTTPS + compte ───────> FRONTEND (Caddy : interface)
                                           │ réseau privé Railway
                                           v
  E-mail (Brevo)    <──alertes──────── BACKEND (Python : contrôles, règles, API) ── volume (SQLite)
@@ -78,6 +93,10 @@ En option, pour chaque site : l'adresse de santé de son API, un texte qui doit 
 | Utilisateurs | Comptes, inscriptions, connexions, activité du site (commandes, rendez-vous…) | 5 min | Connecteur |
 | | Pays, parcours | — | Prévu |
 | Applications | Erreurs détaillées, tâches de fond, paiements | — | Prévu |
+
+### Visiteurs, quel que soit l'hébergeur
+
+Une ligne de code (`/m.js`) collée sur le site envoie chaque page vue à `POST /api/visite`. On en tire : visiteurs du jour, pages vues, provenance et type d'appareil. Ni cookie, ni adresse IP enregistrée. Seules les visites parties du domaine du site comptent, avec des limites contre les abus. Si le site a aussi un jeton Railway, les visiteurs ne sont pas comptés deux fois. Railway reste un complément facultatif : ressources, erreurs du serveur et attaques.
 
 ## 5. Alertes
 
@@ -146,7 +165,7 @@ L'écran s'adapte au téléphone. Le thème clair ou sombre suit l'appareil et s
 
 - Mot de passe de 12 caractères minimum, essais limités, session de 30 jours.
 - Secrets du moniteur dans les variables Railway ou un fichier `.env` jamais publié.
-- Jetons Railway saisis dans l'interface, chiffrés en base et jamais réaffichés. Changer le mot de passe du moniteur oblige à les ressaisir.
+- Jetons Railway saisis dans l'interface, chiffrés en base et jamais réaffichés. Changer `MOT_DE_PASSE` (la variable, pas le mot de passe du compte) oblige à les ressaisir.
 - Seules les adresses publiques en HTTPS sont acceptées.
 - **Jetons Railway limités à un projet et un environnement.** Ils permettent aussi de modifier le projet : les traiter comme des mots de passe, et ne pas utiliser de jeton de compte.
 - Les visiteurs sont comptés par empreinte anonyme, avec une clé renouvelée chaque jour. Leur adresse IP n'est pas enregistrée, sauf si elle figure dans une alerte de sécurité.
@@ -177,9 +196,9 @@ Pour l'étape 5, régler d'abord Cloudflare en SSL/TLS « Full (strict) » et v�
 
 - [ ] Un site s'ajoute depuis l'interface et affiche son état immédiatement.
 - [ ] Un site ajouté avec une adresse en erreur déclenche une alerte en moins de 3 minutes.
-- [ ] Le bouton « Tester les alertes » fait arriver un message.
+- [ ] Le bouton « Envoyer un essai » fait arriver un message.
 - [ ] Zoomer sur un incident affine les courbes ; « Annuler le zoom » revient à la vue précédente.
-- [ ] Sans mot de passe, aucune donnée n'est accessible.
+- [ ] Sans compte, aucune donnée n'est accessible.
 - [ ] L'arrêt du backend est signalé par healthchecks.io.
 - [ ] L'historique est conservé après un redéploiement.
 - [ ] Dix connexions ratées sur un compte de test déclenchent une alerte.

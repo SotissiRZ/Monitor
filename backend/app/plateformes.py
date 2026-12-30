@@ -2,9 +2,9 @@
 import asyncio
 import base64
 import hashlib
-import ipaddress
+import hmac
 import re
-import socket
+import secrets
 import unicodedata
 from urllib.parse import urlsplit
 
@@ -12,7 +12,9 @@ from cryptography.fernet import Fernet, InvalidToken
 
 from .config import PLATEFORMES_INITIALES, env
 from .railway import ErreurRailway
+from .reseau import adresses_publiques
 from .stats import ErreurStats
+from .visites import hote
 
 # Sel figé : le changer rendrait les jetons enregistrés illisibles.
 _coffre = Fernet(base64.urlsafe_b64encode(
@@ -38,25 +40,39 @@ def jeton(base, pid):
 
 
 def _fiche(r):
-    return {"id": r["id"], "nom": r["nom"], "jeton": bool(r["jeton"]), "stats": r["stats"],
+    return {"id": r["id"], "nom": r["nom"], "proprietaire": r["proprietaire"], "preuve": bool(r["preuve"]), "jeton": bool(r["jeton"]), "stats": r["stats"],
             "site": {"url": r["site"], "attendu": r["attendu_site"]},
             "api": {"url": r["api"], "attendu": r["attendu_api"]} if r["api"] else None}
 
 
-def lister(base):
-    return [_fiche(r) for r in base.lire("SELECT * FROM plateformes ORDER BY rowid")]
+def lister(base, compte=None):
+    """Tous les sites pour la surveillance ; ceux d'un seul compte pour l'interface."""
+    if compte is None:
+        return [_fiche(r) for r in base.lire("SELECT * FROM plateformes ORDER BY rowid")]
+    return [_fiche(r) for r in base.lire("SELECT * FROM plateformes WHERE proprietaire=? ORDER BY rowid", compte)]
 
 
 def trouver(base, pid):
-    return next((p for p in lister(base) if p["id"] == pid), None)
+    r = base.lire("SELECT * FROM plateformes WHERE id=?", pid)
+    return _fiche(r[0]) if r else None
+
+
+def adresses(p):
+    """(identifiant, plateforme, type, réglages) de chaque adresse contrôlée d'un site."""
+    for genre in ("site", "api"):
+        if p[genre]:
+            yield f"{p['id']}:{genre}", p, genre, p[genre]
 
 
 def cibles(base):
-    """(identifiant, plateforme, type, réglages) de chaque adresse contrôlée."""
     for p in lister(base):
-        for genre in ("site", "api"):
-            if p[genre]:
-                yield f"{p['id']}:{genre}", p, genre, p[genre]
+        yield from adresses(p)
+
+
+def code_preuve(p):
+    """Code que seul le responsable du site peut publier. Propre à un compte et à un domaine : rien à enregistrer."""
+    cle = hashlib.sha256(b"preuve:" + env("MOT_DE_PASSE").encode()).digest()
+    return "monitor-" + hmac.new(cle, f"{p['proprietaire']}:{hote(p['site']['url'])}".encode(), hashlib.sha256).hexdigest()[:32]
 
 
 def amorcer(base):
@@ -78,34 +94,35 @@ async def normaliser(url):
         u = urlsplit(url)
         port = u.port
     except ValueError:
-        raise ValueError("adresse invalide.") from None
+        raise ValueError("cette adresse ne semble pas correcte.") from None
     if u.scheme != "https":
         raise ValueError("l'adresse doit commencer par https://")
     if not u.hostname or "." not in u.hostname or u.username or port not in (None, 443):
-        raise ValueError("adresse invalide.")
+        raise ValueError("cette adresse ne semble pas correcte.")
     try:
-        infos = await asyncio.get_running_loop().getaddrinfo(u.hostname, 443, type=socket.SOCK_STREAM)
-    except (OSError, UnicodeError):
-        raise ValueError(f"le domaine {u.hostname} n'existe pas ou n'est pas configuré.") from None
-    if not all(ipaddress.ip_address(i[4][0].split("%")[0]).is_global for i in infos):
-        raise ValueError("cette adresse n'est pas publique.")
+        await asyncio.to_thread(adresses_publiques, u.hostname)
+    except PermissionError:
+        raise ValueError("cette adresse n'est pas accessible depuis Internet.") from None
+    except OSError:
+        raise ValueError(f"{u.hostname} est introuvable. Vérifiez l'orthographe.") from None
     return url if u.path else url + "/"
 
 
-def creer(base, f):
+def creer(base, f, compte):
     texte = unicodedata.normalize("NFKD", f.nom).encode("ascii", "ignore").decode().lower()
     racine = re.sub(r"[^a-z0-9]+", "-", texte).strip("-") or "site"
-    pid, n = racine, 2
-    while trouver(base, pid):
-        pid, n = f"{racine}-{n}", n + 1
-    base.ecrire("INSERT INTO plateformes(id,nom,site,attendu_site,api,attendu_api,jeton,stats,cle_stats) VALUES(?,?,?,?,?,?,?,?,?)",
+    pid = f"{racine}-{secrets.token_hex(4)}"  # au hasard : ne dit rien des sites des autres
+    base.ecrire("INSERT INTO plateformes(id,nom,site,attendu_site,api,attendu_api,jeton,stats,cle_stats,proprietaire,preuve) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                 pid, f.nom, f.site, f.attendu_site, f.api, f.attendu_api, chiffrer(f.jeton.strip()) if f.jeton.strip() else "",
-                f.stats, chiffrer(f.cle_stats.strip()) if f.stats and f.cle_stats.strip() else "")
+                f.stats, chiffrer(f.cle_stats.strip()) if f.stats and f.cle_stats.strip() else "",
+                compte["id"], compte["admin"])
     return pid
 
 
 def modifier(base, pid, f):
     ancien = trouver(base, pid)
+    if hote(f.site) != hote(ancien["site"]["url"]) and not base.un("SELECT admin FROM comptes WHERE id=?", ancien["proprietaire"]):
+        base.ecrire("UPDATE plateformes SET preuve=0 WHERE id=?", pid)  # un autre domaine : à prouver de nouveau
     base.ecrire("UPDATE plateformes SET nom=?, site=?, attendu_site=?, api=?, attendu_api=? WHERE id=?",
                 f.nom, f.site, f.attendu_site, f.api, f.attendu_api, pid)
     if f.jeton.strip() or f.retirer_jeton:
@@ -131,7 +148,7 @@ def supprimer(base, pid):
     for genre in ("site", "api"):
         base.ecrire("DELETE FROM mesures WHERE cible=?", f"{pid}:{genre}")
         base.ecrire("DELETE FROM etats WHERE cle IN (?,?)", f"certificat:{pid}:{genre}", f"reference:{pid}:{genre}")
-    for cle in ("domaine", "controles", "railway", "source", "journaux", "stats", "source_stats", "admins"):
+    for cle in ("domaine", "controles", "railway", "source", "journaux", "stats", "source_stats", "admins", "mesure"):
         base.ecrire("DELETE FROM etats WHERE cle=?", f"{cle}:{pid}")
-    for table in ("series", "alertes", "visites", "pages"):
+    for table in ("series", "alertes", "visites", "pages", "provenances"):
         base.ecrire(f"DELETE FROM {table} WHERE plateforme=?", pid)

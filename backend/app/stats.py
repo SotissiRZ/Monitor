@@ -4,7 +4,8 @@ import time
 import httpx
 from pydantic import BaseModel, Field, ValidationError
 
-from .sondes import client
+from .reseau import client
+from .reseau import lire as lire_page
 
 
 class ErreurStats(Exception):
@@ -48,15 +49,15 @@ class Releve(BaseModel):
 async def lire(url, cle):
     try:
         async with client(follow_redirects=False) as c:
-            r = await c.get(url, headers={"Authorization": f"Bearer {cle}"})
+            r, corps = await lire_page(c, url, 200_000, headers={"Authorization": f"Bearer {cle}"})
     except httpx.HTTPError as e:
         raise ErreurStats(f"adresse injoignable ({type(e).__name__})") from None
     if r.status_code == 404:
         raise ErreurStats("adresse introuvable ou clé refusée (404) : vérifier MONITOR_CLE sur le site")
     if r.status_code != 200:
-        raise ErreurStats(f"réponse HTTP {r.status_code}")
+        raise ErreurStats(f"le site répond par une erreur (code {r.status_code})")
     try:
-        return Releve.model_validate_json(r.content).model_dump()
+        return Releve.model_validate_json(corps).model_dump()
     except ValidationError:
         raise ErreurStats("réponse dans un format inattendu") from None
 

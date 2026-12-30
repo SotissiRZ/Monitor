@@ -1,4 +1,4 @@
-import { $, el, heure, ms } from "./dom.js";
+import { $, el, heure, ms, pluriel } from "./dom.js";
 
 // Petite tendance des cartes. Les minutes en échec laissent un trou et un repère rouge.
 export function tendance(points, titre) {
@@ -20,7 +20,7 @@ export function tendance(points, titre) {
     const r = svg.getBoundingClientRect(), t = t0 + (ev.clientX - r.left) / r.width * (t1 - t0);
     const p = points.reduce((a, b) => Math.abs(b.ts - t) < Math.abs(a.ts - t) ? b : a);
     repere.setAttribute("x1", x(p.ts)); repere.setAttribute("x2", x(p.ts)); repere.setAttribute("visibility", "visible");
-    placerBulle(ev.clientX, ev.clientY, [`${heure(p.ts, true)} : ${p.echecs ? `${p.echecs} échec(s)` : ms(p.ms)}`]);
+    placerBulle(ev.clientX, ev.clientY, [`${heure(p.ts, true)} : ${p.echecs ? pluriel(p.echecs, "échec") : ms(p.ms)}`]);
   });
   svg.addEventListener("pointerleave", () => { $("bulle").hidden = true; repere.setAttribute("visibility", "hidden"); });
   return svg;

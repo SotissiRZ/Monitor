@@ -18,6 +18,6 @@ Donne à Monitor le nombre d'utilisateurs, d'inscriptions, de connexions et l'ac
 | SiraGo | `backend/config/` | `{"Courses": "rides.Ride", "Chauffeurs": "drivers.DriverProfile"}` |
 
 4. Créer une clé avec `python -c "import secrets; print(secrets.token_urlsafe(32))"` et l'ajouter au service backend du site sous le nom `MONITOR_CLE`. Une clé différente par site.
-5. Déployer, puis dans Monitor : « Modifier » le site, Options, saisir l'adresse `https://api.…/api/monitor/stats/` et la clé.
+5. Déployer, puis dans Monitor : « Modifier » le site, Options avancées, saisir l'adresse `https://api.…/api/monitor/stats/` et la clé.
 
 Les personnes connectées sont comptées d'après les sessions SimpleJWT (`token_blacklist`), sinon d'après `last_login`. La commande `flushexpiredtokens` efface les anciennes sessions : les chiffres sur 30 jours sont alors incomplets.

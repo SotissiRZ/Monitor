@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Monitor</title>
+<meta name="description" content="Monitor vérifie votre site chaque minute et vous prévient par e-mail dès qu'il y a un problème.">
 <link rel="icon" href="/icone.svg">
 <link rel="preload" href="/polices/geist.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/vendor/uPlot.min.css">
@@ -11,26 +12,18 @@
 <script src="/js/theme.js"></script>
 </head>
 <body>
-<form id="connexion" hidden>
-  <img src="/icone.svg" alt="" width="44" height="44">
-  <h1>Monitor</h1>
-  <p class="doux">Connectez-vous pour voir l'état de vos sites.</p>
-  <label for="mdp">Mot de passe</label>
-  <input id="mdp" type="password" autocomplete="current-password" required>
-  <button class="principal">Se connecter</button>
-  <p id="erreur" role="alert"></p>
-</form>
+<main id="accueil" hidden></main>
 
 <div id="app" hidden>
   <a class="evitement" href="#contenu">Aller au contenu</a>
   <header id="mobile">
     <button id="ouvrir-menu" class="icone" aria-label="Ouvrir le menu" aria-expanded="false" aria-controls="menu"></button>
-    <strong>Monitor</strong><span id="mobile-etat"></span>
+    <strong id="mobile-titre">Monitor</strong><span id="mobile-etat"></span>
   </header>
   <nav id="menu" aria-label="Menu principal">
     <div class="marque"><img src="/icone.svg" alt="" width="30" height="30"><strong>Monitor</strong></div>
     <div id="menu-pages"></div>
-    <div class="menu-titre"><span>Sites</span><button id="ajouter" class="icone" aria-label="Ajouter un site" title="Ajouter un site"></button></div>
+    <div class="menu-titre"><span>Mes sites</span><button id="ajouter" class="icone" aria-label="Ajouter un site" title="Ajouter un site"></button></div>
     <div id="menu-sites"></div>
     <div class="menu-bas">
       <p id="direct" role="status"></p>
@@ -43,27 +36,33 @@
 <dialog id="dialogue" aria-labelledby="d-titre">
   <form id="fiche">
     <h2 id="d-titre"></h2>
-    <label for="f-nom">Nom</label>
+    <label for="f-nom">Nom du site</label>
     <input id="f-nom" maxlength="60" required placeholder="Ma boutique">
     <label for="f-site">Adresse du site</label>
     <input id="f-site" maxlength="300" required inputmode="url" autocomplete="off" placeholder="https://www.exemple.com">
     <details id="f-options">
-      <summary>Options : API, trafic, utilisateurs</summary>
-      <label for="f-api">Adresse de santé de l'API</label>
+      <summary>Options avancées (facultatif)</summary>
+      <label for="f-attendu-site">Mot qui doit toujours apparaître sur la page</label>
+      <input id="f-attendu-site" maxlength="200" autocomplete="off" placeholder="Bienvenue">
+      <p class="doux">Vous êtes prévenu s'il disparaît, par exemple si la page devient blanche.</p>
+      <h3>Pour les développeurs</h3>
+      <label for="f-api">Adresse du serveur à surveiller aussi (API)</label>
       <input id="f-api" maxlength="300" inputmode="url" autocomplete="off" placeholder="https://api.exemple.com/health/">
-      <label for="f-attendu-site">Texte qui doit apparaître sur le site</label>
-      <input id="f-attendu-site" maxlength="200" autocomplete="off">
-      <label for="f-attendu-api">Texte qui doit apparaître dans la réponse de l'API</label>
+      <label for="f-attendu-api">Texte attendu dans sa réponse</label>
       <input id="f-attendu-api" maxlength="200" autocomplete="off">
-      <label for="f-jeton">Trafic : jeton de projet Railway</label>
+      <h3>Seulement si votre site est chez Railway</h3>
+      <label for="f-jeton">Clé du projet (Project Token)</label>
       <input id="f-jeton" type="password" maxlength="200" autocomplete="off">
-      <p class="doux">Donne les visiteurs, les ressources, les erreurs et les attaques. Dans Railway : projet, Settings, Tokens, environnement production.</p>
-      <label id="f-retirer-ligne" class="case"><input id="f-retirer" type="checkbox"> Retirer le jeton enregistré</label>
-      <label for="f-stats">Utilisateurs : adresse du connecteur</label>
-      <input id="f-stats" maxlength="300" inputmode="url" autocomplete="off" placeholder="https://api.exemple.com/api/monitor/stats/">
-      <label for="f-cle-stats">Clé du connecteur (MONITOR_CLE)</label>
-      <input id="f-cle-stats" type="password" maxlength="200" autocomplete="off">
-      <p class="doux">Donne les comptes, les inscriptions et les connexions. Le connecteur s'installe sur le site : voir connecteurs/django.</p>
+      <p class="doux">Facultatif : ajoute la mémoire, les erreurs du serveur et les attaques. Les visiteurs se comptent chez tous les hébergeurs, dans l'onglet « Visiteurs » du site. Dans Railway : projet, Settings, Tokens, environnement production. La clé est chiffrée et n'est jamais réaffichée.</p>
+      <label id="f-retirer-ligne" class="case"><input id="f-retirer" type="checkbox"> Retirer la clé enregistrée</label>
+      <div id="f-connecteur">
+        <h3>Comptes de vos utilisateurs</h3>
+        <label for="f-stats">Adresse du connecteur</label>
+        <input id="f-stats" maxlength="300" inputmode="url" autocomplete="off" placeholder="https://api.exemple.com/api/monitor/stats/">
+        <label for="f-cle-stats">Clé du connecteur (MONITOR_CLE)</label>
+        <input id="f-cle-stats" type="password" maxlength="200" autocomplete="off">
+        <p class="doux">Donne le nombre de comptes, d'inscriptions et de connexions. Voir connecteurs/django.</p>
+      </div>
     </details>
     <p id="f-erreur" role="alert"></p>
     <div class="actions">

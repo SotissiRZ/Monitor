@@ -1,6 +1,7 @@
 // Fenêtre d'ajout et de modification d'un site.
 import { envoyer } from "./api.js";
 import { $ } from "./dom.js";
+import { etat } from "./etat.js";
 
 let site = null, apres = () => {};
 
@@ -15,16 +16,18 @@ export function ouvrirFiche(p) {
   $("f-api").value = a?.url || "";
   $("f-attendu-api").value = a?.attendu || "";
   $("f-jeton").value = "";
-  $("f-jeton").placeholder = p?.railway ? "Enregistré. Laisser vide pour le garder." : "";
+  $("f-jeton").placeholder = p?.railway ? "Enregistrée. Laisser vide pour la garder." : "";
   $("f-stats").value = stats || "";
   $("f-cle-stats").value = "";
   $("f-cle-stats").placeholder = stats ? "Enregistrée. Laisser vide pour la garder." : "";
   $("f-retirer").checked = false;
   $("f-retirer-ligne").hidden = !p?.railway;
   $("f-supprimer").hidden = !p;
+  $("f-supprimer").textContent = "Supprimer";
   $("f-forcer").hidden = true;
   $("f-erreur").textContent = "";
-  $("f-options").open = Boolean(p);
+  $("f-options").open = Boolean(a || s?.attendu && !etat.donnees.compte.admin);
+  $("f-connecteur").hidden = !etat.donnees.compte.admin && !stats;
   $("dialogue").showModal();
 }
 
@@ -57,13 +60,20 @@ function enregistrer(forcer) {
   return executer(() => envoyer(site ? "PUT" : "POST", `/api/plateformes${site ? `/${site.id}` : ""}`, corps), "Vérification…");
 }
 
+// Ajout direct depuis la page de bienvenue, sans passer par la fenêtre.
+export async function ajouterSite(nom, adresse, forcer) {
+  const { id } = await envoyer("POST", "/api/plateformes", { nom, site: adresse, forcer });
+  await apres(id);
+}
+
 export function brancherFiche(rappel) {
   apres = rappel;
   $("fiche").addEventListener("submit", ev => { ev.preventDefault(); enregistrer(false); });
   $("f-forcer").addEventListener("click", () => enregistrer(true));
   $("f-annuler").addEventListener("click", () => $("dialogue").close());
   $("f-supprimer").addEventListener("click", () => {
-    if (confirm(`Supprimer ${site.nom} et tout son historique ? Cette action est définitive.`))
-      executer(() => envoyer("DELETE", `/api/plateformes/${site.id}`), "Suppression…");
+    const b = $("f-supprimer"), sur = "Confirmer la suppression";
+    if (b.textContent !== sur) { b.textContent = sur; $("f-erreur").textContent = `${site.nom} et tout son historique seront effacés définitivement.`; }
+    else executer(() => envoyer("DELETE", `/api/plateformes/${site.id}`), "Suppression…");
   });
 }

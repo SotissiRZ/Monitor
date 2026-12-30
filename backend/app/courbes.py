@@ -49,13 +49,13 @@ def _railway(base, pid, debut, fin):
     def globale(nom):
         return une, (pid, nom, "", debut, fin)
 
-    yield _graphe(base, "trafic", "Trafic", "req/min", pas, {"Requêtes": globale("trafic")})
-    yield _graphe(base, "erreurs", "Part de requêtes en erreur", "%", pas,
-                  {"Serveur (5xx)": globale("pct_5xx"), "Client (4xx)": globale("pct_4xx")}, SEUILS["erreurs_5xx_pct"])
+    yield _graphe(base, "trafic", "Activité du site", "par min", pas, {"Pages et données demandées": globale("trafic")})
+    yield _graphe(base, "erreurs", "Demandes qui échouent", "%", pas,
+                  {"Panne du serveur": globale("pct_5xx"), "Page introuvable ou refusée": globale("pct_4xx")}, SEUILS["erreurs_5xx_pct"])
     yield _graphe(base, "attaques", "Tentatives suspectes (par 5 min)", "", pas,
-                  {"Échecs de connexion": globale("attaque_connexion"), "Recherche de failles": globale("attaque_scan")})
-    yield _graphe(base, "p95", "Temps de réponse réel des visiteurs (95e centile)", "ms", pas, {"95e centile": globale("p95")})
-    for nom, titre in (("cpu", "Processeur"), ("memoire", "Mémoire"), ("disque", "Disque")):
+                  {"Connexions ratées": globale("attaque_connexion"), "Recherche de failles": globale("attaque_scan")})
+    yield _graphe(base, "p95", "Attente réelle des visiteurs", "ms", pas, {"95 % attendent moins de": globale("p95")})
+    for nom, titre in (("cpu", "Puissance utilisée"), ("memoire", "Mémoire utilisée"), ("disque", "Espace de stockage utilisé")):
         services = [r["service"] for r in base.lire(
             "SELECT DISTINCT service FROM series WHERE plateforme=? AND nom=? AND ts BETWEEN ? AND ? ORDER BY service", pid, nom, debut, fin)]
         yield _graphe(base, nom, titre, "%", pas, {s: (une, (pid, nom, s, debut, fin)) for s in services}, SEUILS["ressource_pct"])
@@ -65,16 +65,14 @@ def construire(base, p, debut, fin):
     pid = p["id"]
     mesures, dispo, echecs = {}, {}, set()
     pas = choisir_pas(fin - debut)
-    for cible, q, genre, _ in plateformes.cibles(base):
-        if q["id"] != pid:
-            continue
-        nom = {"site": "Site", "api": "API"}[genre]
+    for cible, _, genre, _ in plateformes.adresses(p):
+        nom = {"site": "Site", "api": "Serveur"}[genre]
         periode = (cible, debut, fin)
         ou = "FROM mesures WHERE cible=? AND ts BETWEEN ? AND ?"
         mesures[nom] = (f"SELECT ts, CASE WHEN ok THEN ms END v {ou}", periode)
         dispo[nom] = base.un(f"SELECT 100.0*SUM(ok)/COUNT(*) {ou}", *periode)
         echecs |= {r["b"] for r in base.lire(f"SELECT DISTINCT ts/{pas}*{pas} b {ou} AND ok=0", *periode)}
-    graphes = [_graphe(base, "reponse", "Temps de réponse", "ms", pas, mesures, SEUILS["lenteur_ms"])]
+    graphes = [_graphe(base, "reponse", "Vitesse de réponse", "ms", pas, mesures, SEUILS["lenteur_ms"])]
     if p["jeton"]:
         graphes += [g for g in _railway(base, pid, debut, fin) if g["temps"]]
     if p["stats"]:
@@ -83,7 +81,7 @@ def construire(base, p, debut, fin):
         pas_stats = choisir_pas(fin - debut, PERIODE)
         graphes += [g for g in (
             _graphe(base, "utilisateurs", "Comptes utilisateurs", "", pas_stats, {"Total": comptes("utilisateurs")}),
-            _graphe(base, "mouvement", "Utilisateurs sur 24 h glissantes", "", pas_stats, {"Connectés": comptes("connectes"), "Inscrits": comptes("inscrits")}),
+            _graphe(base, "mouvement", "Utilisateurs sur les dernières 24 h", "", pas_stats, {"Connectés": comptes("connectes"), "Inscrits": comptes("inscrits")}),
         ) if g["temps"]]
     return {
         "debut": debut, "fin": fin, "disponibilite": dispo, "graphes": graphes,
@@ -96,16 +94,16 @@ def construire(base, p, debut, fin):
     }
 
 
-def comparer(base, debut, fin):
+def comparer(base, compte, debut, fin):
     """Temps de réponse de tous les sites sur un même graphique."""
     sources = {}
-    for p in plateformes.lister(base):
+    for p in plateformes.lister(base, compte):
         nom = p["nom"] if p["nom"] not in sources else f"{p['nom']} ({p['id']})"
         sources[nom] = ("SELECT ts, CASE WHEN ok THEN ms END v FROM mesures WHERE cible=? AND ts BETWEEN ? AND ?", (f"{p['id']}:site", debut, fin))
     return {
         "debut": debut, "fin": fin, "disponibilite": {}, "echecs": [], "deploiements": [],
-        "graphes": [_graphe(base, "comparaison", "Temps de réponse des sites", "ms", choisir_pas(fin - debut), sources)],
+        "graphes": [_graphe(base, "comparaison", "Vitesse de réponse des sites", "ms", choisir_pas(fin - debut), sources)],
         "incidents": base.lire(
             "SELECT titre, gravite, debut, fin FROM alertes WHERE gravite IN ('haute','critique') AND debut<=? AND COALESCE(fin, ?)>=? "
-            "ORDER BY debut", fin, fin, debut),
+            "AND plateforme IN (SELECT id FROM plateformes WHERE proprietaire=?) ORDER BY debut", fin, fin, debut, compte),
     }

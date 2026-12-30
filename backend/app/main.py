@@ -1,18 +1,17 @@
 import asyncio
-import hashlib
-import hmac
 import logging
+import sqlite3
 import time
-from collections import deque
 from contextlib import asynccontextmanager
+from typing import Annotated
 from urllib.parse import urlsplit
 
 import httpx
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
-from . import alertes, config, courbes, plateformes, railway, securite, sondes, stats
+from . import alertes, comptes, config, courbes, plateformes, railway, securite, sondes, stats, visites
 from .base import Base
 
 logging.getLogger("httpx").setLevel(logging.WARNING)  # une ligne par contrôle noierait les vrais messages
@@ -23,10 +22,10 @@ if len(MOT_DE_PASSE) < 12:
 config.DONNEES.mkdir(parents=True, exist_ok=True)
 base = Base(config.DONNEES / "monitor.db")
 plateformes.amorcer(base)
+comptes.amorcer(base)
 memoire = railway.Memoire()
-simultanees = asyncio.Semaphore(20)
+simultanees = asyncio.Semaphore(50)
 marche = {"cycle": time.time(), "internet": True}
-essais = deque(maxlen=20)
 _cache = {}
 
 
@@ -65,7 +64,10 @@ async def hygiene(p):
 
 async def cycle_hygiene():
     for p in plateformes.lister(base):
-        await hygiene(p)
+        try:
+            await hygiene(p)
+        except Exception as e:  # le site d'une personne ne doit pas bloquer ceux des autres
+            print(f"[audit] {p['id']} : {type(e).__name__}", flush=True)
     base.purger()
 
 
@@ -87,7 +89,7 @@ async def relever_railway(p):
             if ancien.get(s["nom"]) and s["deploiement"] and s["deploiement"] != ancien[s["nom"]]:
                 t = int(time.time())
                 base.ecrire("INSERT INTO alertes(cle,plateforme,gravite,titre,detail,action,debut,fin) VALUES(?,?,?,?,?,?,?,?)",
-                            f"version:{pid}", pid, "info", f"{p['nom']} : nouveau déploiement ({s['nom']})", "", "", t, t)
+                            f"version:{pid}", pid, "info", f"{p['nom']} : nouvelle version en ligne ({s['nom']})", "", "", t, t)
     except Exception as e:  # une source en panne ne doit jamais arrêter la surveillance
         source = base.etat(f"source:{pid}", {"echecs": 0})
         detail = str(e) if isinstance(e, railway.ErreurRailway) else f"réponse inattendue ({type(e).__name__})"
@@ -154,19 +156,32 @@ app = FastAPI(lifespan=vie, docs_url=None, redoc_url=None, openapi_url=None)
 
 # ---------- Accès ----------
 
-CLE = hashlib.scrypt(MOT_DE_PASSE.encode(), salt=b"zsr-monitor-session", n=2**14, r=8, p=1)
-DUREE_SESSION = 30 * 86400
-
-
-def signer(expire):
-    return f"{expire}.{hmac.new(CLE, str(expire).encode(), hashlib.sha256).hexdigest()}"
-
-
 def connecte(request: Request):
-    expire, _, _ = request.cookies.get("session", "").partition(".")
-    if not (expire.isascii() and expire.isdigit() and int(expire) > time.time()
-            and hmac.compare_digest(signer(int(expire)), request.cookies["session"])):
+    compte = comptes.lire_session(base, request.cookies.get("session", ""))
+    if not compte:
         raise HTTPException(401)
+    return compte
+
+
+Compte = Annotated[dict, Depends(connecte)]
+
+
+def mien(pid, compte):
+    """Le site demandé, s'il appartient à ce compte. Sinon 404 : ne pas révéler qu'il existe."""
+    p = plateformes.trouver(base, pid)
+    if not p or p["proprietaire"] != compte["id"]:
+        raise HTTPException(404, "Ce site n'existe pas.")
+    return p
+
+
+def limiter(cle, maximum, secondes, message="Trop d'essais. Patientez quelques minutes."):
+    if comptes.trop(cle, maximum, secondes):
+        raise HTTPException(429, message)
+
+
+def ip(request):
+    # Railway écrit X-Real-IP lui-même. Ailleurs, n'importe quel visiteur pourrait l'inventer.
+    return (config.SUR_RAILWAY and request.headers.get("x-real-ip")) or request.client.host
 
 
 @app.middleware("http")
@@ -183,29 +198,198 @@ def sante():
     return JSONResponse({"statut": "ok" if ok else "bloqué"}, 200 if ok else 503)
 
 
-@app.post("/api/connexion")
-async def connexion(request: Request):
-    recents = [t for t in essais if time.time() - t < 60]
-    if len(recents) >= 10:
-        raise HTTPException(429, "Trop d'essais. Patientez une minute.")
+class Identifiants(BaseModel):
+    email: str = Field(max_length=200)
+    mot_de_passe: str = Field(max_length=200)
+
+
+class Email(BaseModel):
+    email: str = Field(max_length=200)
+
+
+class Inscription(Identifiants):
+    prenom: str = Field(max_length=100)
+    nom: str = Field(max_length=100)
+
+
+class Lien(BaseModel):
+    jeton: str = Field(max_length=100)
+
+
+class NouveauMotDePasse(Lien):
+    prenom: str = Field("", max_length=100)  # demandés seulement pour un nouveau compte
+    nom: str = Field("", max_length=100)
+    mot_de_passe: str = Field(max_length=200)
+
+
+class ChangementMotDePasse(BaseModel):
+    actuel: str = Field(max_length=200)
+    nouveau: str = Field(max_length=200)
+
+
+class Reglages(BaseModel):
+    alertes: bool | None = None
+    prenom: str | None = Field(None, max_length=100)
+    nom: str | None = Field(None, max_length=100)
+
+
+class Confirmation(BaseModel):
+    mot_de_passe: str = Field(max_length=200)
+
+
+def propre(f, *args):
     try:
-        saisi = str((await request.json())["mot_de_passe"])
-    except (ValueError, KeyError, TypeError):
-        raise HTTPException(400) from None
-    if not hmac.compare_digest(saisi.encode(), MOT_DE_PASSE.encode()):
-        essais.append(time.time())
-        raise HTTPException(403, "Mot de passe incorrect.")
-    r = JSONResponse({"ok": True})
-    r.set_cookie("session", signer(int(time.time()) + DUREE_SESSION), max_age=DUREE_SESSION,
-                 httponly=True, samesite="strict", secure=config.SUR_RAILWAY)
+        return f(*args)
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from None
+
+
+def session(compte, statut=200):
+    r = JSONResponse({"ok": True}, statut)
+    r.set_cookie("session", comptes.ouvrir(base, compte), max_age=comptes.SESSION, httponly=True, samesite="strict", secure=config.SUR_RAILWAY)
     return r
+
+
+def inscription():
+    """Par lien reçu par e-mail. Sans e-mail configuré, création directe sur un PC seulement : l'adresse n'est pas prouvée."""
+    return "email" if alertes.email_configure() else "fermee" if config.SUR_RAILWAY else "directe"
+
+
+@app.get("/api/acces")
+def acces():
+    return {"inscription": inscription()}
+
+
+@app.post("/api/connexion")
+def connexion(saisie: Identifiants, request: Request):
+    email = saisie.email.strip().lower()
+    limiter(f"connexion:{ip(request)}", 30, 900)
+    limiter(f"connexion:{ip(request)}:{email}", 8, 900)
+    compte = comptes.identifier(base, email, saisie.mot_de_passe)
+    if not compte:
+        raise HTTPException(403, "Adresse e-mail ou mot de passe incorrect.")
+    return session(compte)
 
 
 @app.post("/api/deconnexion")
-def deconnexion():
+def deconnexion(request: Request):
+    comptes.fermer(base, request.cookies.get("session", ""))
     r = JSONResponse({"ok": True})
     r.delete_cookie("session")
     return r
+
+
+@app.post("/api/comptes", status_code=201)
+def creer_compte(saisie: Inscription, request: Request):
+    if inscription() != "directe":
+        raise HTTPException(409, "Demandez un lien par e-mail pour créer votre compte.")
+    limiter(f"inscription:{ip(request)}", 10, 3600)
+    prenom, nom = propre(comptes.identite, saisie.prenom, saisie.nom)
+    email = propre(comptes.adresse, saisie.email)
+    propre(comptes.mot_de_passe, saisie.mot_de_passe, email)
+    if comptes.par_email(base, email):
+        raise HTTPException(409, "Un compte existe déjà avec cette adresse. Connectez-vous.")
+    try:
+        return session(comptes.creer(base, email, saisie.mot_de_passe, False, prenom=prenom, nom=nom), 201)
+    except sqlite3.IntegrityError:  # deux clics au même instant
+        raise HTTPException(409, "Un compte existe déjà avec cette adresse. Connectez-vous.") from None
+
+
+async def envoyer_lien(email):
+    lien = f"{config.ADRESSE_PUBLIQUE}/#/lien/{comptes.creer_lien(base, email)}"
+    existe = comptes.par_email(base, email)
+    await alertes.envoyer(
+        "Choisissez un nouveau mot de passe" if existe else "Bienvenue sur Monitor : terminez votre inscription",
+        f"Bonjour,\n\n{'Pour choisir un nouveau mot de passe' if existe else 'Pour créer votre compte Monitor'}, ouvrez ce lien :\n{lien}\n\n"
+        "Il est valable 2 heures et ne sert qu'une fois. Si vous n'avez rien demandé, ignorez ce message.", email)
+
+
+@app.post("/api/comptes/lien")
+def demander_lien(saisie: Email, request: Request, taches: BackgroundTasks):
+    """Même réponse que l'adresse soit connue ou non : on ne révèle pas qui a un compte."""
+    if inscription() != "email":
+        raise HTTPException(409, "L'envoi d'e-mails n'est pas encore activé sur ce service.")
+    email = propre(comptes.adresse, saisie.email)
+    limiter(f"lien:{ip(request)}", 10, 3600)
+    limiter(f"lien:{email}", 3, 3600, "Un lien vient déjà d'être envoyé. Regardez aussi dans les indésirables.")
+    taches.add_task(envoyer_lien, email)
+    return {"ok": True}
+
+
+@app.post("/api/comptes/lien/verifier")
+def verifier_lien(saisie: Lien, request: Request):
+    limiter(f"jeton:{ip(request)}", 20, 900)
+    email = comptes.lire_lien(base, saisie.jeton)
+    if not email:
+        raise HTTPException(410, "Ce lien n'est plus valable. Demandez-en un nouveau.")
+    return {"email": email, "nouveau": not comptes.par_email(base, email)}
+
+
+@app.post("/api/comptes/mot-de-passe")
+def choisir_mot_de_passe(saisie: NouveauMotDePasse, request: Request):
+    limiter(f"jeton:{ip(request)}", 20, 900)
+    email, prenom, nom = comptes.lire_lien(base, saisie.jeton), "", ""
+    if email:
+        if not comptes.par_email(base, email):
+            prenom, nom = propre(comptes.identite, saisie.prenom, saisie.nom)
+        propre(comptes.mot_de_passe, saisie.mot_de_passe, email)
+    compte = email and comptes.utiliser_lien(base, saisie.jeton, saisie.mot_de_passe, prenom, nom)
+    if not compte:
+        raise HTTPException(410, "Ce lien n'est plus valable. Demandez-en un nouveau.")
+    return session(compte)
+
+
+def reconfirmer(compte, mdp):
+    limiter(f"confirmer:{compte['id']}", 8, 900)
+    if not comptes.identifier(base, compte["email"], mdp):
+        raise HTTPException(403, "Mot de passe actuel incorrect.")
+
+
+@app.put("/api/compte")
+def regler_compte(saisie: Reglages, compte: Compte):
+    if saisie.prenom is not None or saisie.nom is not None:
+        prenom, nom = propre(comptes.identite, saisie.prenom or "", saisie.nom or "")
+        base.ecrire("UPDATE comptes SET prenom=?, nom=? WHERE id=?", prenom, nom, compte["id"])
+    if saisie.alertes is not None:
+        base.ecrire("UPDATE comptes SET alertes=? WHERE id=?", saisie.alertes, compte["id"])
+    return {"ok": True}
+
+
+@app.post("/api/compte/mot-de-passe")
+def changer_mot_de_passe(saisie: ChangementMotDePasse, compte: Compte):
+    reconfirmer(compte, saisie.actuel)
+    comptes.changer(base, compte, propre(comptes.mot_de_passe, saisie.nouveau, compte["email"]))
+    return session(compte)
+
+
+@app.post("/api/compte/supprimer")
+def supprimer_compte(saisie: Confirmation, compte: Compte):
+    reconfirmer(compte, saisie.mot_de_passe)
+    if compte["admin"]:
+        raise HTTPException(409, "Le compte du responsable ne peut pas être supprimé.")
+    for p in plateformes.lister(base, compte["id"]):
+        plateformes.supprimer(base, p["id"])
+        memoire.evenements.pop(p["id"], None)
+    comptes.supprimer(base, compte["id"])
+    return {"ok": True}
+
+
+# ---------- Visites envoyées par les sites ----------
+
+@app.post("/api/visite", status_code=204)
+async def visite(request: Request):
+    """Appelée par le navigateur des visiteurs, sans compte. Toujours la même réponse : elle ne dit pas quels sites existent."""
+    corps = b""
+    async for morceau in request.stream():
+        corps += morceau
+        if len(corps) > 1000:
+            return Response(status_code=204)
+    v = visites.lire(corps)
+    if v and not comptes.trop(f"visite:{ip(request)}", 120, 60):
+        p = plateformes.trouver(base, v[0])
+        if p and visites.du_site(p, request.headers.get("origin", "")):
+            visites.noter(base, p, *v[1:], ip(request), request.headers.get("user-agent", "")[:300])
+    return Response(status_code=204)
 
 
 # ---------- Données du tableau de bord ----------
@@ -236,43 +420,57 @@ def barre(cible, tranches, pas):
     return _cache[cle][1]
 
 
-@app.get("/api/etat", dependencies=[Depends(connecte)])
-def etat():
+A_MOI = "plateforme IN (SELECT id FROM plateformes WHERE proprietaire=?)"
+
+
+def sites_max(compte):
+    return 200 if compte["admin"] else comptes.SITES_MAX
+
+
+@app.get("/api/etat")
+def etat(compte: Compte):
     t = int(time.time())
     jour = time.strftime("%Y-%m-%d")
     fiches = []
-    for p in plateformes.lister(base):
+    for p in plateformes.lister(base, compte["id"]):
         pid = p["id"]
         certificats = [j for g in ("site", "api") if (j := base.etat(f"certificat:{pid}:{g}")) is not None]
         jeton = p["jeton"]
         releve_ok = jeton and base.etat(f"source:{pid}", {"echecs": 1})["echecs"] == 0  # sinon : inconnu, pas « aucune attaque »
+        mesure = (base.etat(f"mesure:{pid}") or {}).get("vu")  # dernière visite comptée par le code collé sur le site
+        compte_visites = bool(jeton or mesure)
         fiches.append({
             "id": pid, "nom": p["nom"], "url": p["site"]["url"], "reglages": {"site": p["site"], "api": p["api"], "stats": p["stats"]},
+            "preuve": p["preuve"], "code_preuve": None if p["preuve"] else plateformes.code_preuve(p),
             "cibles": [{"type": g, "url": r["url"], "h24": dispo(c, 1), "j30": dispo(c, 30), "barre": barre(c, 24, 3600),
                         "dernier": (base.lire("SELECT ts,ok,code,ms,detail FROM mesures WHERE cible=? ORDER BY ts DESC LIMIT 1", c) or [None])[0]}
-                       for c, q, g, r in plateformes.cibles(base) if q["id"] == pid],
+                       for c, _, g, r in plateformes.adresses(p)],
             "courbe": tendance(f"{pid}:site"),
             "certificat": min(certificats) if certificats else None, "domaine": base.etat(f"domaine:{pid}"),
             "securite": securite.bilan(base, p), "stats": base.etat(f"stats:{pid}"), "source_stats": base.etat(f"source_stats:{pid}"),
             "attaques": sum(e[1] != "requete" for e in memoire.recents(pid)) if releve_ok else None,
-            "requetes": base.un("SELECT SUM(valeur) FROM series WHERE plateforme=? AND nom LIKE '_xx' AND ts>?", pid, t - 86400) if jeton else None,
             "railway": jeton, "source": base.etat(f"source:{pid}"),
-            "visiteurs": base.un("SELECT COUNT(*) FROM visites WHERE plateforme=? AND jour=?", pid, jour) if jeton else None,
+            "mesure": mesure, "visites": compte_visites,
+            "visiteurs": base.un("SELECT COUNT(*) FROM visites WHERE plateforme=? AND jour=?", pid, jour) if compte_visites else None,
+            "vues": (base.un("SELECT SUM(n) FROM pages WHERE plateforme=? AND jour=?", pid, jour) or 0) if compte_visites else None,
         })
     return {
         "maintenant": t, "dernier_cycle": int(marche["cycle"]), "internet": marche["internet"], "plateformes": fiches,
-        "alertes": base.lire("SELECT * FROM alertes WHERE fin IS NULL ORDER BY debut DESC"),
-        "journal": base.lire("SELECT * FROM alertes WHERE fin IS NOT NULL AND debut>? ORDER BY debut DESC LIMIT 50", t - 30 * 86400),
-        "seuils": config.SEUILS,
-        "branchements": {"email": alertes.email_configure(), "envoi": base.etat("envoi", ""), "signe_de_vie": bool(config.env("SIGNE_DE_VIE_URL")),
-                         "stockage": bool(config.VOLUME) or not config.SUR_RAILWAY},
+        "alertes": base.lire(f"SELECT * FROM alertes WHERE fin IS NULL AND {A_MOI} ORDER BY debut DESC", compte["id"]),
+        "journal": base.lire(f"SELECT * FROM alertes WHERE fin IS NOT NULL AND debut>? AND {A_MOI} ORDER BY debut DESC LIMIT 50",
+                             t - 30 * 86400, compte["id"]),
+        "adresse_publique": config.ADRESSE_PUBLIQUE if config.ADRESSE_PUBLIQUE.startswith("https://") else None,
+        "seuils": config.SEUILS, "email": alertes.email_configure(), "sites_max": sites_max(compte),
+        "compte": {**{c: compte[c] for c in ("email", "envoi", "prenom", "nom")}, **{c: bool(compte[c]) for c in ("admin", "verifie", "alertes")}},
+        "service": {"signe_de_vie": bool(config.env("SIGNE_DE_VIE_URL")), "adresse": config.ADRESSE_PUBLIQUE,
+                    "stockage": bool(config.VOLUME) or not config.SUR_RAILWAY,
+                    "comptes": base.un("SELECT COUNT(*) FROM comptes"), "sites": base.un("SELECT COUNT(*) FROM plateformes")} if compte["admin"] else None,
     }
 
 
-@app.get("/api/plateformes/{pid}", dependencies=[Depends(connecte)])
-def detail(pid: str, heures: int = 24):
-    if not plateformes.trouver(base, pid):
-        raise HTTPException(404)
+@app.get("/api/plateformes/{pid}")
+def detail(pid: str, compte: Compte, heures: int = 24):
+    p = mien(pid, compte)
     heures = min(max(heures, 1), 24 * config.RETENTION_JOURS)
     t = int(time.time())
     jour = time.strftime("%Y-%m-%d", time.localtime(t - heures * 3600))
@@ -283,13 +481,15 @@ def detail(pid: str, heures: int = 24):
             s = suspects.setdefault((ip, genre), {"ip": ip, "genre": genre, "n": 0, "exemple": chemin})
             s["n"] += 1
     return {
-        "jours": {g: barre(c, 30, 86400) for c, p, g, _ in plateformes.cibles(base) if p["id"] == pid},
+        "jours": {g: barre(c, 30, 86400) for c, _, g, _ in plateformes.adresses(p)},
         "services": base.etat(f"railway:{pid}", {"services": [], "tronque": False}),
         "codes": {r["nom"]: r["n"] for r in base.lire(
             "SELECT nom, SUM(valeur) n FROM series WHERE plateforme=? AND nom LIKE '_xx' AND ts>? GROUP BY nom", pid, t - heures * 3600)},
         "p95": base.un("SELECT valeur FROM series WHERE plateforme=? AND nom='p95' ORDER BY ts DESC LIMIT 1", pid),
         "visiteurs": base.lire("SELECT jour, COUNT(*) n FROM visites WHERE plateforme=? AND jour>=? GROUP BY jour ORDER BY jour", pid, jour),
         "pages": base.lire("SELECT chemin, SUM(n) n FROM pages WHERE plateforme=? AND jour>=? GROUP BY chemin ORDER BY n DESC LIMIT 8", pid, jour),
+        **{cle: base.lire("SELECT nom, SUM(n) n FROM provenances WHERE plateforme=? AND genre=? AND jour>=? GROUP BY nom ORDER BY n DESC LIMIT 8", pid, genre, jour)
+           for cle, genre in (("sources", "source"), ("appareils", "appareil"))},
         "attaques": base.lire(
             "SELECT date(ts, 'unixepoch', 'localtime') jour, CAST(SUM(valeur) AS INTEGER) n FROM series "
             "WHERE plateforme=? AND nom IN ('attaque_scan','attaque_connexion') AND service='' AND ts>? GROUP BY jour", pid, t - heures * 3600),
@@ -306,17 +506,14 @@ def periode(debut, fin):
     return debut, fin
 
 
-@app.get("/api/plateformes/{pid}/courbes", dependencies=[Depends(connecte)])
-def lire_courbes(pid: str, debut: int, fin: int):
-    p = plateformes.trouver(base, pid)
-    if not p:
-        raise HTTPException(404)
-    return courbes.construire(base, p, *periode(debut, fin))
+@app.get("/api/plateformes/{pid}/courbes")
+def lire_courbes(pid: str, debut: int, fin: int, compte: Compte):
+    return courbes.construire(base, mien(pid, compte), *periode(debut, fin))
 
 
-@app.get("/api/comparaison", dependencies=[Depends(connecte)])
-def comparaison(debut: int, fin: int):
-    return courbes.comparer(base, *periode(debut, fin))
+@app.get("/api/comparaison")
+def comparaison(debut: int, fin: int, compte: Compte):
+    return courbes.comparer(base, compte["id"], *periode(debut, fin))
 
 
 # ---------- Gestion des sites ----------
@@ -340,7 +537,7 @@ async def valider(fiche, pid=None):
     if not fiche.nom:
         raise HTTPException(422, "Donnez un nom au site.")
     mesures = {}
-    for genre, libelle in (("site", "Le site"), ("api", "L'API")):
+    for genre, libelle in (("site", "Le site"), ("api", "Le serveur")):
         url = getattr(fiche, genre).strip()
         if not url:
             continue
@@ -351,14 +548,14 @@ async def valider(fiche, pid=None):
         setattr(fiche, genre, url)
         mesures[genre] = r = await sondes.controler(url, getattr(fiche, f"attendu_{genre}"))
         if not r["ok"] and not fiche.forcer:
-            raise HTTPException(409, f"{libelle} ne passe pas le contrôle : {r['detail']}.")
+            raise HTTPException(409, f"{libelle} ne répond pas bien : {r['detail']}.")
     if not fiche.site:
         raise HTTPException(422, "Indiquez l'adresse du site.")
     if fiche.jeton.strip():
         try:
             await railway.verifier_jeton(fiche.jeton.strip())
         except railway.ErreurRailway as e:
-            raise HTTPException(422, f"Jeton Railway refusé : {e}") from None
+            raise HTTPException(422, f"Railway refuse cette clé : {e}") from None
     fiche.stats = fiche.stats.strip()
     if fiche.stats:
         ancien = (plateformes.trouver(base, pid) or {}).get("stats") if pid else ""
@@ -387,42 +584,65 @@ def demarrer(pid, mesures, taches):
     return {"id": pid}
 
 
-@app.post("/api/plateformes", dependencies=[Depends(connecte)], status_code=201)
-async def ajouter(fiche: Fiche, taches: BackgroundTasks):
+def limiter_sites(compte):
+    limiter(f"sites:{compte['id']}", 30, 900)  # chaque enregistrement envoie des demandes vers l'extérieur
+
+
+@app.post("/api/plateformes", status_code=201)
+async def ajouter(fiche: Fiche, taches: BackgroundTasks, compte: Compte):
+    limiter_sites(compte)
     mesures = await valider(fiche)
-    return demarrer(plateformes.creer(base, fiche), mesures, taches)
+    # Compté après l'attente et juste avant l'écriture : deux ajouts simultanés ne dépassent pas la limite.
+    if len(plateformes.lister(base, compte["id"])) >= sites_max(compte):
+        raise HTTPException(403, f"Vous surveillez déjà {sites_max(compte)} sites, le maximum. Supprimez-en un pour en ajouter un autre.")
+    return demarrer(plateformes.creer(base, fiche, compte), mesures, taches)
 
 
-@app.put("/api/plateformes/{pid}", dependencies=[Depends(connecte)])
-async def modifier(pid: str, fiche: Fiche, taches: BackgroundTasks):
-    if not plateformes.trouver(base, pid):
-        raise HTTPException(404)
+@app.put("/api/plateformes/{pid}")
+async def modifier(pid: str, fiche: Fiche, taches: BackgroundTasks, compte: Compte):
+    mien(pid, compte)
+    limiter_sites(compte)
     mesures = await valider(fiche, pid)
+    mien(pid, compte)  # supprimé entre-temps ?
     plateformes.modifier(base, pid, fiche)
     return demarrer(pid, mesures, taches)
 
 
-@app.delete("/api/plateformes/{pid}", dependencies=[Depends(connecte)])
-def supprimer(pid: str):
-    if not plateformes.trouver(base, pid):
-        raise HTTPException(404)
+@app.post("/api/plateformes/{pid}/preuve")
+async def prouver(pid: str, taches: BackgroundTasks, compte: Compte):
+    p = mien(pid, compte)
+    limiter_sites(compte)
+    if not await securite.prouver(p):
+        raise HTTPException(409, "Le code n'a pas été trouvé. Vérifiez qu'il est bien en ligne, puis réessayez.")
+    # L'adresse a pu changer pendant la recherche : la preuve ne vaut que pour celle qui a été vérifiée.
+    base.ecrire("UPDATE plateformes SET preuve=1 WHERE id=? AND proprietaire=? AND site=?", pid, compte["id"], p["site"]["url"])
+    taches.add_task(hygiene, mien(pid, compte))
+    return {"id": pid}
+
+
+@app.delete("/api/plateformes/{pid}")
+def supprimer(pid: str, compte: Compte):
+    mien(pid, compte)
     plateformes.supprimer(base, pid)
     memoire.evenements.pop(pid, None)
     return {"ok": True}
 
 
-@app.post("/api/alertes/{aid}/acquitter", dependencies=[Depends(connecte)])
-def acquitter(aid: int):
-    base.ecrire("UPDATE alertes SET acquittee=1 WHERE id=?", aid)
+@app.post("/api/alertes/{aid}/acquitter")
+def acquitter(aid: int, compte: Compte):
+    base.ecrire(f"UPDATE alertes SET acquittee=1 WHERE id=? AND {A_MOI}", aid, compte["id"])
     return {"ok": True}
 
 
-@app.post("/api/test-alerte", dependencies=[Depends(connecte)])
-async def test_alerte():
+@app.post("/api/test-alerte")
+async def test_alerte(compte: Compte):
     if not alertes.email_configure():
-        raise HTTPException(409, "E-mail non configuré : renseignez BREVO_API_KEY, ALERTE_EMAIL_DE et ALERTE_EMAIL_A.")
-    erreur = await alertes.envoyer("[TEST] Monitor", "🔔 Ceci est un test : les alertes de Monitor arrivent bien.")
-    base.poser("envoi", erreur)
+        raise HTTPException(409, "L'envoi d'e-mails n'est pas encore activé sur ce service.")
+    if not compte["verifie"]:
+        raise HTTPException(409, "Confirmez d'abord votre adresse e-mail.")
+    limiter(f"test:{compte['id']}", 3, 900)
+    erreur = await alertes.envoyer("[TEST] Monitor", "🔔 Ceci est un essai : les alertes de Monitor arrivent bien.", compte["email"])
+    base.ecrire("UPDATE comptes SET envoi=? WHERE id=?", erreur, compte["id"])
     if erreur:
-        raise HTTPException(502, erreur)
+        raise HTTPException(502, erreur if compte["admin"] else "L'e-mail n'est pas parti. Réessayez dans quelques minutes.")
     return {"ok": True}

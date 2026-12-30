@@ -12,12 +12,13 @@ from urllib.parse import urlsplit
 import httpx
 
 from . import plateformes
-from .config import SEUILS, env
+from .config import ADRESSE_PUBLIQUE, SEUILS, env
 from .securite import bilan
 
 NIVEAUX = {"info": 0, "moyenne": 1, "haute": 2, "critique": 3}
 ICONES = {"info": "🔵", "moyenne": "🟡", "haute": "🟠", "critique": "🔴"}
 RAPPEL = 3600
+MOTS = {"info": "INFO", "moyenne": "À SURVEILLER", "haute": "IMPORTANT", "critique": "URGENT"}
 
 
 def anomalie(p, gravite, titre, detail, action):
@@ -41,7 +42,7 @@ def _reference(base, cible, maintenant):
 
 def _disponibilite(base, maintenant):
     for cible, p, genre, reglages in plateformes.cibles(base):
-        nom = "le site" if genre == "site" else "l'API"
+        nom = "le site" if genre == "site" else "le serveur"
         n = SEUILS["echecs_avant_alerte"]
         derniers = base.lire("SELECT ok, detail FROM mesures WHERE cible=? AND ts>? ORDER BY ts DESC LIMIT ?",
                              cible, maintenant - 600, n)
@@ -50,28 +51,29 @@ def _disponibilite(base, maintenant):
             bloque = len(derniers) == n and all(d["ok"] and d["detail"] for d in derniers)
             if bloque or not derniers[0]["detail"]:
                 yield f"filtre:{cible}", anomalie(
-                    p, "moyenne", f"{nom} n'est plus contrôlé", f"La protection anti-robots de l'hébergeur arrête Monitor — {reglages['url']}. "
-                    "Les visiteurs passent sans doute, mais une vraie panne ne serait pas vue ici.",
-                    "Ouvrir le site dans un navigateur pour vérifier. Si cela dure, "
-                    "autoriser Monitor dans le pare-feu de l'hébergeur (Vercel : Firewall, règle Bypass).") if bloque else None
+                    p, "moyenne", f"{nom} n'est plus vérifié", f"La protection anti-robots de l'hébergeur bloque Monitor ({reglages['url']}). "
+                    "Vos visiteurs passent sans doute, mais une vraie panne ne serait pas vue ici.",
+                    "Ouvrez le site pour vérifier qu'il s'affiche. Si cela dure, demandez à votre hébergeur d'autoriser Monitor.") if bloque else None
         elif len(derniers) == n and not any(d["ok"] for d in derniers):
             yield f"panne:{cible}", anomalie(
-                p, "critique", f"{nom} ne répond plus", derniers[0]["detail"] + f" — {reglages['url']}",
-                "Chez l'hébergeur, vérifier le dernier déploiement et ses journaux. S'il est récent, revenir au précédent.")
+                p, "critique", f"{nom} ne répond plus", f"{derniers[0]['detail']} — {reglages['url']}",
+                "Ouvrez le site pour confirmer, puis contactez votre hébergeur ou votre développeur. "
+                "Si le site vient d'être modifié, revenez à la version précédente.")
 
         m, combien = _mediane(base, cible, maintenant - 600)
         if combien >= 8:
             ref = _reference(base, cible, maintenant)
             lent = m > SEUILS["lenteur_ms"] or (ref and m > 1000 and m > ref * SEUILS["lenteur_facteur"])
             yield f"lenteur:{cible}", anomalie(
-                p, "moyenne", f"{nom} est lent", f"{m / 1000:.1f} s de médiane sur 10 min" + (f", contre {ref / 1000:.1f} s d'habitude" if ref else ""),
-                "Regarder le processeur et la mémoire du service, puis les requêtes lentes en base.") if lent else None
+                p, "moyenne", f"{nom} est lent", f"Il met {m / 1000:.1f} s à répondre depuis 10 min".replace(".", ",")
+                + (f", contre {ref / 1000:.1f} s d'habitude".replace(".", ",") if ref else ""),
+                "Si cela dure, demandez à votre hébergeur si le serveur est surchargé.") if lent else None
 
         suite = [r["ok"] for r in base.lire("SELECT ok FROM mesures WHERE cible=? AND ts>? ORDER BY ts", cible, maintenant - 3600)]
         chutes = sum(1 for a, b in zip(suite, suite[1:], strict=False) if a and not b)
         yield f"instable:{cible}", anomalie(
             p, "haute", f"{nom} est instable", f"{chutes} coupures en une heure",
-            "Chercher des redémarrages en boucle chez l'hébergeur (mémoire saturée, plantage au démarrage).") if chutes >= 3 else None
+            "Le serveur redémarre peut-être sans arrêt : signalez-le à votre hébergeur ou à votre développeur.") if chutes >= 3 else None
 
 
 def _hygiene(base):
@@ -81,20 +83,23 @@ def _hygiene(base):
             j = base.etat(f"certificat:{pid}:{genre}")
             if j is not None:
                 yield f"certificat:{pid}:{genre}", anomalie(
-                    p, "critique" if j <= 3 else "haute", f"certificat HTTPS ({genre}) expire dans {j} j", p[genre]["url"],
-                    "Le renouvellement automatique a échoué : chez l'hébergeur, vérifier le domaine et l'enregistrement DNS.",
+                    p, "critique" if j <= 3 else "haute", f"le certificat du cadenas expire dans {j} j",
+                    f"Passé ce délai, vos visiteurs verront un message de danger — {p[genre]['url']}",
+                    "Il devrait se renouveler tout seul : demandez à votre hébergeur pourquoi ce n'est pas le cas.",
                 ) if j <= SEUILS["certificat_jours"] else None
         j = base.etat(f"domaine:{pid}")
         if j is not None:
             yield f"domaine:{pid}", anomalie(
-                p, "critique" if j <= 7 else "moyenne", f"le domaine expire dans {j} j", urlsplit(p["site"]["url"]).hostname,
-                "Renouveler le domaine chez le bureau d'enregistrement et activer le renouvellement automatique.",
+                p, "critique" if j <= 7 else "moyenne", f"le nom de domaine expire dans {j} j",
+                f"Sans renouvellement, {urlsplit(p['site']['url']).hostname} ne marchera plus et pourra être racheté.",
+                "Renouvelez-le là où vous l'avez acheté et activez le renouvellement automatique.",
             ) if j <= SEUILS["domaine_jours"] else None
         for c in bilan(base, p)["controles"]:
             if c["id"] in ("certificat", "domaine") or c["ton"] == "inconnu":
                 continue  # déjà signalé plus haut, ou rien à conclure
             yield f"securite:{c['id']}:{pid}", anomalie(
-                p, c["ton"], f"sécurité, {c['nom'][0].lower()}{c['nom'][1:]} : {c['court'].lower()}", c["texte"], c["corriger"],
+                p, c["ton"], f"sécurité, {c['nom'][0].lower()}{c['nom'][1:]} : {c['court'].lower()}", c["texte"],
+                c["corriger"] + (f" Détail technique : {t}." if (t := c.get("technique")) else ""),
             ) if c["ton"] in ("critique", "haute") else None
 
 
@@ -105,8 +110,8 @@ def _utilisateurs(base):
             continue
         source = base.etat(f"source_stats:{pid}", {"echecs": 0, "erreur": ""})
         yield f"source_stats:{pid}", anomalie(
-            p, "moyenne", "données utilisateurs indisponibles", source["erreur"],
-            "Vérifier que le connecteur est déployé sur le site et que la clé est la même des deux côtés.") if source["echecs"] >= 3 else None
+            p, "moyenne", "les chiffres des utilisateurs n'arrivent plus", source["erreur"],
+            "Vérifiez que le connecteur est en ligne sur le site et que la clé est la même des deux côtés.") if source["echecs"] >= 3 else None
         r = base.etat(f"stats:{pid}")
         if source["echecs"] or not r:
             continue
@@ -120,7 +125,7 @@ def _utilisateurs(base):
                 connus = n
             yield cle, anomalie(
                 p, "haute", "nouveau compte administrateur", f"{n} comptes administrateurs, contre {connus} auparavant",
-                "Si vous ne l'avez pas créé, le désactiver, changer les mots de passe et chercher une intrusion. Sinon, cliquer sur « Je m'en occupe ».",
+                "Si ce n'est pas vous, désactivez ce compte et changez vos mots de passe. Sinon, cliquez sur « Je m'en occupe ».",
             ) if n > connus else None
 
         i = r["utilisateurs"]["inscrits"]
@@ -128,7 +133,7 @@ def _utilisateurs(base):
             habituel = max(0, i["j30"] - i["h24"]) / 29
             yield f"inscriptions:{pid}", anomalie(
                 p, "moyenne", "afflux inhabituel d'inscriptions", f"{i['h24']} en 24 h, contre {habituel:.0f} par jour d'habitude",
-                "Bonne nouvelle si une campagne est en cours. Sinon, vérifier que ce ne sont pas des robots.",
+                "Bonne nouvelle si vous faites de la publicité. Sinon, vérifiez que ce ne sont pas des robots.",
             ) if i["h24"] >= SEUILS["inscriptions_min"] and i["h24"] >= SEUILS["inscriptions_facteur"] * habituel else None
 
 
@@ -139,22 +144,22 @@ def _railway(base, mem, maintenant):
             continue
         source = base.etat(f"source:{pid}", {"echecs": 0, "erreur": ""})
         yield f"source:{pid}", anomalie(
-            p, "moyenne", "collecte Railway en échec", source["erreur"],
-            "Le jeton a peut-être été révoqué : en créer un nouveau et le saisir dans « Modifier ».") if source["echecs"] >= 3 else None
+            p, "moyenne", "les chiffres de visites n'arrivent plus", source["erreur"],
+            "La clé Railway n'est peut-être plus valable : créez-en une nouvelle et saisissez-la dans « Modifier ».") if source["echecs"] >= 3 else None
         if source["echecs"]:
             continue  # données périmées : ne rien conclure
 
         for s in base.etat(f"railway:{pid}", {"services": []})["services"]:
             if s["statut"] in ("CRASHED", "FAILED"):
                 yield f"deploiement:{pid}:{s['nom']}", anomalie(
-                    p, "haute", f"déploiement en échec ({s['nom']})", f"état Railway : {s['statut']}",
-                    "Ouvrir les journaux du déploiement. Une version antérieure sert peut-être encore les visiteurs.")
+                    p, "haute", f"la mise à jour du site a échoué ({s['nom']})", f"État donné par Railway : {s['statut']}",
+                    "Ouvrez Railway pour lire l'erreur. L'ancienne version sert peut-être encore vos visiteurs.")
             elif s["statut"] in ("SUCCESS", "SLEEPING"):
                 yield f"deploiement:{pid}:{s['nom']}", None
             for nom, libelle, conseil in (
-                ("cpu", "processeur", "Chercher une boucle ou un pic de trafic ; augmenter la limite si c'est durable."),
-                ("memoire", "mémoire", "Risque de redémarrage brutal : réduire les workers ou augmenter la limite."),
-                ("disque", "disque", "Une base pleine s'arrête : agrandir le volume ou purger maintenant."),
+                ("cpu", "puissance du serveur utilisée", "Le site risque de ralentir. Si cela dure, passez à une offre plus puissante."),
+                ("memoire", "mémoire du serveur utilisée", "Le site risque de redémarrer. Si cela dure, passez à une offre plus grande."),
+                ("disque", "espace de stockage utilisé", "Une fois plein, le site s'arrête : augmentez l'espace ou faites du tri maintenant."),
             ):
                 v = s[nom]
                 if v is not None:
@@ -166,8 +171,8 @@ def _railway(base, mem, maintenant):
             "SELECT nom, SUM(valeur) n FROM series WHERE plateforme=? AND service='' AND nom LIKE '_xx' AND ts>? GROUP BY nom", pid, maintenant - 630)}
         total, erreurs = sum(t.values()), t.get("5xx", 0)
         yield f"erreurs:{pid}", anomalie(
-            p, "haute", "hausse des erreurs serveur", f"{erreurs:.0f} erreurs 5xx sur {total:.0f} requêtes en 10 min",
-            "Consulter les journaux Railway ou Sentry ; revenir en arrière si un déploiement vient d'avoir lieu.",
+            p, "haute", "des visiteurs voient des erreurs", f"{erreurs:.0f} pages sur {total:.0f} ont échoué en 10 min",
+            "Si le site vient d'être modifié, revenez à la version précédente. Sinon, prévenez votre développeur.",
         ) if erreurs >= 5 and 100 * erreurs / total >= SEUILS["erreurs_5xx_pct"] else None
 
         ev = mem.recents(pid)
@@ -175,23 +180,23 @@ def _railway(base, mem, maintenant):
         ip, n = (echecs.most_common(1) or [("", 0)])[0]
         massif = sum(echecs.values()) >= SEUILS["echecs_connexion_total"]
         yield f"connexions:{pid}", anomalie(
-            p, "critique" if massif else "haute", "échecs de connexion anormaux",
-            f"{sum(echecs.values())} échecs en 15 min depuis {len(echecs)} adresse(s) ; la plus active : {ip} ({n})",
-            "Vérifier la limitation de tentatives et les comptes visés. Une même IP peut être celle du frontend : confirmer avant de bloquer.",
+            p, "critique" if massif else "haute", "quelqu'un essaie de forcer des comptes",
+            f"{sum(echecs.values())} connexions ratées en 15 min. Adresse la plus active : {ip} ({n} essais)",
+            "Limitez le nombre d'essais de connexion et prévenez les personnes visées. Avant de bloquer une adresse, vérifiez que ce n'est pas celle de votre propre site.",
         ) if massif or n >= SEUILS["echecs_connexion_ip"] else None
 
         scans = Counter(e[2] for e in ev if e[1] == "scan")
         ip, n = (scans.most_common(1) or [("", 0)])[0]
         exemples = list(dict.fromkeys(e[3] for e in ev if e[1] == "scan" and e[2] == ip))[:3]
         yield f"scan:{pid}", anomalie(
-            p, "moyenne", "recherche de failles en cours", f"{ip} a demandé {n} chemins sensibles en 15 min ({', '.join(exemples)})",
-            "Courant sur Internet. Vérifier qu'aucun fichier sensible n'est exposé ; bloquer l'IP dans Cloudflare si cela dure.",
+            p, "moyenne", "un robot cherche des failles", f"{ip} a essayé {n} adresses sensibles en 15 min ({', '.join(exemples)})",
+            "C'est courant sur Internet. Regardez dans « Sécurité » que rien n'est exposé.",
         ) if n >= SEUILS["scans_ip"] else None
 
         ip, n = (Counter(e[2] for e in ev).most_common(1) or [("", 0)])[0]
         yield f"flood:{pid}", anomalie(
-            p, "haute", "trafic massif depuis une seule adresse", f"{ip} : {n} requêtes en 15 min",
-            "Si l'adresse n'est pas celle de votre frontend, la limiter dans Cloudflare.") if n >= SEUILS["requetes_ip"] else None
+            p, "haute", "une seule adresse surcharge le site", f"{ip} : {n} demandes en 15 min",
+            "Si ce n'est pas l'adresse de votre propre site, faites-la limiter par votre hébergeur.") if n >= SEUILS["requetes_ip"] else None
 
 
 def evaluer(base, mem, maintenant=None):
@@ -234,24 +239,20 @@ def duree(s):
 
 def message(a):
     if a["a_envoyer"] == "fin":
-        return f"✅ RÉTABLI — {a['titre']} (durée : {duree(a['fin'] - a['debut'])})"
-    tete = f"{ICONES[a['gravite']]} {a['gravite'].upper()}" + (" (rappel)" if a["a_envoyer"] == "rappel" else "")
-    return f"{tete} — {a['titre']}\n{a['detail']}\n➡️ {a['action']}"
-
-
-def destinataires():
-    return [a.strip() for a in env("ALERTE_EMAIL_A").split(",") if a.strip()]
+        return f"✅ C'EST RÉGLÉ — {a['titre']} (durée : {duree(a['fin'] - a['debut'])})"
+    tete = f"{ICONES[a['gravite']]} {MOTS[a['gravite']]}" + (" (rappel)" if a["a_envoyer"] == "rappel" else "")
+    return f"{tete} — {a['titre']}\n{a['detail']}\n➡️ À faire : {a['action']}"
 
 
 def email_configure():
-    return bool(env("BREVO_API_KEY") and env("ALERTE_EMAIL_DE") and destinataires())
+    return bool(env("BREVO_API_KEY") and env("ALERTE_EMAIL_DE") and ADRESSE_PUBLIQUE)
 
 
-async def envoyer(sujet, texte):
+async def envoyer(sujet, texte, a):
     """Envoie par Brevo. Rend une chaîne vide si le message est accepté, sinon la raison du refus."""
     corps = {
         "sender": {"name": "Monitor", "email": env("ALERTE_EMAIL_DE")},
-        "to": [{"email": a} for a in destinataires()],
+        "to": [{"email": a}],
         "subject": sujet[:150],
         "textContent": texte,
         "htmlContent": f"<div style='font:15px/1.5 sans-serif;white-space:pre-wrap'>{html.escape(texte)}</div>",
@@ -271,17 +272,24 @@ async def envoyer(sujet, texte):
 
 
 async def notifier(base, maintenant=None):
-    """Envoie en un seul e-mail tout ce qui attend. En cas d'échec, nouvel essai au cycle suivant."""
+    """Un seul e-mail par compte, avec tout ce qui attend. En cas d'échec, nouvel essai au cycle suivant."""
     maintenant = maintenant or int(time.time())
-    attente = base.lire("SELECT * FROM alertes WHERE a_envoyer<>'' ORDER BY debut")
-    if not attente or not email_configure():
+    if not email_configure():
         return
-    attente.sort(key=lambda a: (a["a_envoyer"] == "fin", -NIVEAUX[a["gravite"]]))
-    premiere = attente[0]
-    etat = "RÉTABLI" if premiere["a_envoyer"] == "fin" else premiere["gravite"].upper()
-    sujet = f"[{etat}] {premiere['titre']}" + (f" (+{len(attente) - 1})" if len(attente) > 1 else "")
-    erreur = await envoyer(sujet, "\n\n".join(message(a) for a in attente))
-    base.poser("envoi", erreur)
-    if not erreur:
-        for a in attente:
-            base.ecrire("UPDATE alertes SET a_envoyer='', envoyee=? WHERE id=?", maintenant, a["id"])
+    base.ecrire("UPDATE alertes SET a_envoyer='' WHERE a_envoyer<>'' AND plateforme IN "
+                "(SELECT p.id FROM plateformes p JOIN comptes c ON c.id=p.proprietaire WHERE c.alertes=0)")
+    par_compte = {}
+    for a in base.lire("SELECT a.*, c.id compte, c.email FROM alertes a JOIN plateformes p ON p.id=a.plateforme "
+                       "JOIN comptes c ON c.id=p.proprietaire WHERE a.a_envoyer<>'' AND c.verifie=1 ORDER BY a.debut"):
+        par_compte.setdefault((a["compte"], a["email"]), []).append(a)
+    for (compte, email), attente in par_compte.items():
+        attente.sort(key=lambda a: (a["a_envoyer"] == "fin", -NIVEAUX[a["gravite"]]))
+        premiere = attente[0]
+        etat = "RÉGLÉ" if premiere["a_envoyer"] == "fin" else MOTS[premiere["gravite"]]
+        sujet = f"[{etat}] {premiere['titre']}" + (f" (+{len(attente) - 1})" if len(attente) > 1 else "")
+        texte = "\n\n".join(message(a) for a in attente) + f"\n\nVoir le détail ou arrêter ces e-mails : {ADRESSE_PUBLIQUE}"
+        erreur = await envoyer(sujet, texte, email)
+        base.ecrire("UPDATE comptes SET envoi=? WHERE id=?", erreur, compte)
+        if not erreur:
+            for a in attente:
+                base.ecrire("UPDATE alertes SET a_envoyer='', envoyee=? WHERE id=?", maintenant, a["id"])

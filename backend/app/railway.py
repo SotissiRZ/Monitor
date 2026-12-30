@@ -1,8 +1,6 @@
 """Collecte Railway : ressources, disques, déploiements et journaux d'accès, avec un jeton de projet par plateforme."""
-import hashlib
 import math
 import re
-import secrets
 import time
 from collections import Counter, defaultdict
 from datetime import UTC, datetime
@@ -10,6 +8,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from . import visites
 from .config import AGENT
 
 URL = "https://backboard.railway.com/graphql/v2"
@@ -31,7 +30,6 @@ Q_LOGS = """query($d:String!,$a:String!,$n:Int){ httpLogs(deploymentId:$d,anchor
   requestId timestamp host path method httpStatus srcIp clientUa totalDuration } }"""
 
 AGENTS_MONITOR = (AGENT, "ZSR-Monitor/")  # nos propres contrôles, et leur ancien nom
-ROBOT = re.compile(r"bot|crawl|spider|slurp|curl|wget|python|httpx|go-http|scan|monitor|preview|headless|facebookexternalhit|node|axios|undici|okhttp", re.I)
 FICHIER = re.compile(r"^/(_next|static|assets|media|api|\.well-known)/|\.[a-z0-9]{2,5}$", re.I)
 SCAN = re.compile(
     r"/\.(env|git|aws|ssh|svn|ds_store)|/wp-|xmlrpc|phpmyadmin|\.php\b|/etc/passwd|\.\./|%2e%2e|/actuator|/cgi-bin|"
@@ -47,8 +45,8 @@ async def _appel(c, jeton, requete, **variables):
     try:
         r = await c.post(URL, headers={"Project-Access-Token": jeton}, json={"query": requete, "variables": variables})
         corps = r.json()
-    except (httpx.HTTPError, ValueError) as e:
-        raise ErreurRailway(f"API Railway injoignable ({type(e).__name__})") from None
+    except (httpx.HTTPError, ValueError):
+        raise ErreurRailway("Railway ne répond pas") from None
     if corps.get("errors"):
         raise ErreurRailway(str(corps["errors"][0].get("message", "erreur inconnue"))[:120])
     if not corps.get("data"):
@@ -107,11 +105,8 @@ def analyser(base, mem, plateforme, logs, depuis, fin):
     pid = plateforme["id"]
     hote_site = urlsplit(plateforme["site"]["url"]).hostname.removeprefix("www.")
     aujourdhui = time.strftime("%Y-%m-%d", time.localtime(fin))
-    sel = base.etat("sel")
-    if not sel or sel["jour"] != aujourdhui:  # sel jeté chaque jour : une empreinte ne permet pas de suivre quelqu'un
-        sel = {"jour": aujourdhui, "sel": secrets.token_hex(16)}
-        base.poser("sel", sel)
-    tranches, pages, visites, recents = defaultdict(lambda: (Counter(), [])), Counter(), set(), []
+    par_code = visites.active(base, pid, fin)  # plus précis que les journaux : ne pas compter deux fois
+    tranches, pages, vus, recents = defaultdict(lambda: (Counter(), [])), Counter(), set(), []
     for log in logs:
         ts = horodatage(log["timestamp"])
         ua, chemin, ip, code = log["clientUa"] or "", log["path"] or "/", log["srcIp"] or "?", log["httpStatus"]
@@ -127,13 +122,13 @@ def analyser(base, mem, plateforme, logs, depuis, fin):
         if genre != "requete":
             classes[f"attaque_{genre}"] += 1
         durees.append(log["totalDuration"] or 0)
-        if ua and not ROBOT.search(ua) and genre == "requete" and log["method"] == "GET" and code < 400 \
+        if not par_code and ua and not visites.ROBOT.search(ua) and genre == "requete" and log["method"] == "GET" and code < 400 \
                 and (log["host"] or "").removeprefix("www.") == hote_site and not FICHIER.search(nu):
             jour = time.strftime("%Y-%m-%d", time.localtime(ts))
-            visites.add((jour, pid, hashlib.sha256(f"{sel['sel']}|{jour}|{pid}|{ip}|{ua}".encode()).hexdigest()[:16]))
+            vus.add((jour, pid, visites.empreinte(base, pid, ip, ua, jour, aujourdhui)))
             pages[jour, nu[:120]] += 1
     mem.evenements[pid] = sorted(e for e in recents if e[0] >= time.time() - FENETRE)
-    for v in visites:
+    for v in vus:
         base.ecrire("INSERT OR IGNORE INTO visites VALUES(?,?,?)", *v)
     for (jour, chemin), n in pages.items():
         base.ecrire("INSERT INTO pages VALUES(?,?,?,?) ON CONFLICT DO UPDATE SET n=n+excluded.n", jour, pid, chemin, n)

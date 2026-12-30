@@ -1,11 +1,9 @@
-import { $ } from "./dom.js";
-
 export async function api(url, options) {
   const r = await fetch(url, options);
-  if (r.status === 401) { $("app").hidden = true; $("connexion").hidden = false; $("mdp").focus(); throw new Error("Session expirée"); }
+  if (r.status === 401) { dispatchEvent(new Event("deconnecte")); throw Object.assign(new Error("Reconnectez-vous."), { statut: 401 }); }
   if (!r.ok) {
     const { detail } = await r.json().catch(() => ({}));
-    throw Object.assign(new Error(typeof detail === "string" ? detail : `Erreur ${r.status}`), { statut: r.status });
+    throw Object.assign(new Error(typeof detail === "string" ? detail : r.status === 422 ? "Une information saisie n'est pas correcte." : "Le service ne répond pas. Réessayez dans un instant."), { statut: r.status });
   }
   return r.json();
 }

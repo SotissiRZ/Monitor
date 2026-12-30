@@ -1,28 +1,48 @@
-import { badge, carte, entete, indicateur, monogramme, vide } from "../composants.js";
-import { el, pastille } from "../dom.js";
-import { etat, ORDRE } from "../etat.js";
+import { envoyer } from "../api.js";
+import { copier, anneau, annoncer, badge, carte, entete, indicateur, monogramme, puceSite, segments, vide } from "../composants.js";
+import { el, pastille, pluriel } from "../dom.js";
+import { etat, GRAVITES, ORDRE } from "../etat.js";
 import { icone } from "../icones.js";
 
 export const tonNote = n => n === null ? "inconnu" : n >= 90 ? "ok" : n >= 70 ? "moyenne" : "critique";
 const aCorriger = p => p.securite.controles.filter(c => ORDRE.includes(c.ton)).sort((a, b) => ORDRE.indexOf(a.ton) - ORDRE.indexOf(b.ton));
-const ligne = (c, tete, titre) => el("li", {}, badge(c.ton, tete), el("div", {}, el("strong", {}, titre), el("span", { class: "doux" }, c.texte), c.corriger && el("span", {}, el("b", {}, "À faire "), c.corriger)));
+const brut = c => c.texte.replace(" (dernier résultat connu)", "");
+const ligne = (c, tete, titre) => el("li", {}, badge(c.ton, tete), el("div", {}, el("strong", {}, titre), el("span", { class: "doux" }, c.texte), c.corriger && el("p", { class: "correction" }, el("b", {}, "À faire "), c.corriger), c.technique && el("p", { class: "technique" }, `Pour votre développeur : ${c.technique}`)));
 
-const jauge = n => el("div", { class: `note ${tonNote(n)}` }, el("b", {}, n === null ? "—" : String(n)), el("span", { class: "doux" }, n === null ? "en attente" : "sur 100"),
-  el("div", { class: "jauge" }, el("i", { style: { width: `${n ?? 0}%` } })));
+const appreciation = n => n === null ? "En attente" : n >= 90 ? "Très bonne" : n >= 70 ? "Correcte" : "Insuffisante";
 
 // Tous les contrôles d'un site : d'abord ce qui est à corriger, puis le reste.
 export function ficheSecurite(p) {
   const { controles, note } = p.securite, pb = aCorriger(p), bons = controles.filter(c => !pb.includes(c));
-  if (!controles.length) return vide("inconnu", "Audit en cours", "Résultats dans moins d'une minute.");
-  return [jauge(note), pb.length > 0 && el("ul", { class: "controles" }, pb.map(c => ligne(c, c.court, c.nom))),
-    el("details", { class: "bons", open: pb.length ? null : "" }, el("summary", {}, `${bons.filter(c => c.ton === "ok").length} contrôles réussis`), el("ul", { class: "controles" }, bons.map(c => ligne(c, c.court, c.nom))))];
+  if (!controles.length) return vide("inconnu", "Vérification en cours", "Résultats dans moins d'une minute.");
+  return [el("div", { class: "note" }, anneau(note, tonNote(note)), el("div", {}, el("strong", {}, `Protection : ${appreciation(note).toLowerCase()}`), el("span", { class: "doux" }, pb.length ? `${pluriel(pb.length, "point")} à corriger sur ${controles.length} vérifiés` : `Les ${controles.length} points vérifiés sont bons`))), pb.length > 0 && el("ul", { class: "controles" }, pb.map(c => ligne(c, c.court, c.nom))),
+    el("details", { class: "bons", open: pb.length ? null : "" }, el("summary", {}, `Voir ${pluriel(bons.length, "autre point vérifié", "autres points vérifiés")}`), el("ul", { class: "controles" }, bons.map(c => ligne(c, c.court, c.nom))))];
+}
+
+// Chercher des failles sur un site n'est permis qu'à son responsable : il le prouve en publiant un code.
+export function preuve(p) {
+  const code = p.code_preuve;
+  const verifier = el("button", { class: "principal", onclick: async () => {
+    verifier.disabled = true; verifier.textContent = "Recherche du code…";
+    try { await envoyer("POST", `/api/plateformes/${p.id}/preuve`); annoncer("C'est confirmé. La vérification complète démarre."); etat.recharger(); }
+    catch (e) { annoncer(e.message, "critique"); }
+    verifier.disabled = false; verifier.textContent = "J'ai placé le code, vérifier";
+  } }, "J'ai placé le code, vérifier");
+  const choix = (titre, texte, valeur) => el("li", {}, el("strong", {}, titre), el("span", { class: "doux" }, texte), el("div", { class: "a-copier" }, el("code", {}, valeur), copier(valeur)));
+  return el("div", { class: "guide" }, el("span", { class: "guide-ico" }, icone("cle")), el("div", {}, el("h3", {}, "Débloquez la vérification complète"),
+    el("p", { class: "doux" }, "Nous cherchons aussi les fichiers privés exposés et les clés oubliées. Pour que personne ne le fasse à votre place, montrez que ce site est à vous. Choisissez une seule façon :"),
+    el("ul", { class: "choix" },
+      choix("Dans la page d'accueil", "Collez cette ligne dans l'en-tête de la page (partie « head »). La plupart des outils de création de site ont une case pour cela.", `<meta name="monitor-verification" content="${code}">`),
+      choix("Avec un fichier", "Créez à la racine du site un fichier monitor.txt qui contient seulement :", code),
+      choix("Dans le nom de domaine", "Ajoutez un enregistrement de type TXT :", `monitor-verification=${code}`)),
+    el("div", {}, verifier)));
 }
 
 const FAMILLES = [
-  ["Fuites de données", "cle", ["fichiers", "cles", "debug", "sources", "versions", "diagnostic"]],
-  ["Accès", "securite", ["admin", "docs", "cors", "cookies"]],
-  ["Connexion et navigateur", "cadenas", ["https", "chiffrement", "certificat", "entetes"]],
-  ["Domaine et protection", "globe", ["domaine", "courriel", "parefeu"]],
+  ["Informations privées", "cle", ["fichiers", "cles", "debug", "sources", "versions", "diagnostic"]],
+  ["Accès et comptes", "securite", ["admin", "docs", "cors", "cookies"]],
+  ["Visite de votre site", "cadenas", ["https", "chiffrement", "certificat", "entetes"]],
+  ["Nom de domaine et e-mails", "globe", ["domaine", "courriel", "parefeu"]],
   ["Logiciels", "reglages", ["django"]],
 ];
 let seulement = false;  // garde le filtre quand la page se rafraîchit
@@ -43,7 +63,7 @@ function matrice(ps, modele) {
       el("span", {}, icone(ico), nom, el("small", {}, n ? `${n} à corriger` : "Tout est bon")))),
       vus.map(m => el("tr", {}, el("th", { scope: "row" }, m.nom), ps.map(p => case_(p, m.id)))))] : [];
   });
-  const tete = el("thead", {}, el("tr", {}, el("th", { scope: "col" }, "Contrôle"), ps.map(p => el("th", { scope: "col" }, el("a", { class: "identite", href: `#/site/${p.id}/securite` },
+  const tete = el("thead", {}, el("tr", {}, el("th", { scope: "col" }, "Point vérifié"), ps.map(p => el("th", { scope: "col" }, el("a", { class: "identite", href: `#/site/${p.id}/securite` },
     monogramme(p), el("span", {}, el("strong", {}, p.nom), el("span", { class: "doux" }, p.securite.note === null ? "en attente" : `${p.securite.note}/100`)))))));
   const table = el("table", { class: "matrice" });
   const boutons = [["Tous", false], ["À corriger", true]].map(([t, v]) => el("button", { onclick: () => { seulement = v; dessiner(); } }, t));
@@ -53,32 +73,34 @@ function matrice(ps, modele) {
     table.replaceChildren(tete, ...(lignes.length ? lignes : [el("tbody", {}, el("tr", {}, el("td", { colspan: ps.length + 1 }, vide("ok", "Rien à corriger"))))]));
   }
   dessiner();
-  return carte("Tous les contrôles", el("div", { class: "defile" }, table), "", el("div", { class: "groupe" }, boutons));
+  return carte("Tous les points vérifiés", el("div", { class: "defile" }, table), "", segments("Points affichés", ...boutons));
 }
 
 export function monter(z) {
   const chiffres = el("div", { class: "indicateurs" }), corps = el("div", {});
-  z.replaceChildren(entete("Sécurité", "Audit de chaque site toutes les heures, vu de l'extérieur, avec la correction à faire."), chiffres, corps);
+  z.replaceChildren(entete("Sécurité", "Vos sites sont-ils bien protégés ? Vérifié toutes les heures."), chiffres, corps);
   return function maj() {
     const ps = etat.donnees.plateformes, tous = ps.flatMap(p => p.securite.controles), n = (...tons) => tous.filter(c => tons.includes(c.ton)).length;
     const notes = ps.map(p => p.securite.note).filter(v => v !== null), moyenne = notes.length ? Math.round(notes.reduce((a, b) => a + b, 0) / notes.length) : null;
     const suivis = ps.filter(p => p.attaques !== null), attaques = suivis.reduce((a, p) => a + p.attaques, 0);
     chiffres.replaceChildren(
-      indicateur("Note moyenne", moyenne === null ? "—" : `${moyenne}/100`, `${n("ok")} contrôles réussis sur ${tous.length}`, tonNote(moyenne)),
+      indicateur("Note moyenne", moyenne === null ? "—" : `${moyenne}/100`, `${n("ok")} points réussis sur ${tous.length}`, tonNote(moyenne)),
       indicateur("Dangers", String(n("critique", "haute")), n("critique", "haute") ? "à corriger tout de suite" : "aucun danger détecté", n("critique", "haute") ? "critique" : "ok"),
       indicateur("À améliorer", String(n("moyenne")), "protection incomplète", n("moyenne") ? "moyenne" : "ok"),
-      indicateur("Tentatives suspectes", suivis.length ? String(attaques) : "—", !suivis.length ? "trafic non disponible" : suivis.length < ps.length ? `en 15 min, sur ${suivis.length} site(s) lu(s)` : "en 15 min", !suivis.length ? "inconnu" : attaques ? "moyenne" : "ok"));
-    if (!tous.length) { corps.replaceChildren(carte(null, vide("inconnu", ps.length ? "Audit en cours" : "Aucun site à contrôler"))); return; }
+      ...(!suivis.length ? [] : [indicateur("Tentatives suspectes", suivis.length ? String(attaques) : "—", !suivis.length ? "trafic non disponible" : suivis.length < ps.length ? `en 15 min, sur ${pluriel(suivis.length, "site")}` : "en 15 min", !suivis.length ? "inconnu" : attaques ? "moyenne" : "ok")]));
+    if (!tous.length) { corps.replaceChildren(carte(null, vide("inconnu", ps.length ? "Vérification en cours" : "Aucun site à vérifier"))); return; }
     const reste = ps.flatMap(p => aCorriger(p).map(c => [p, c])).sort((a, b) => ORDRE.indexOf(a[1].ton) - ORDRE.indexOf(b[1].ton));
     // Même correction sur plusieurs sites : une seule ligne.
     const groupes = new Map();
     for (const [p, c] of reste) { const g = groupes.get(c.id) || groupes.set(c.id, { c, sites: [] }).get(c.id); g.sites.push([p, c]); }
     const modele = ps.reduce((a, p) => p.securite.controles.length > a.length ? p.securite.controles : a, []);
     corps.replaceChildren(
-      el("div", { class: "grille notes" }, ps.map(p => el("a", { class: "carte", href: `#/site/${p.id}/securite` }, el("span", { class: "identite" }, monogramme(p), el("strong", {}, p.nom)), jauge(p.securite.note),
-        el("span", { class: "doux" }, aCorriger(p).length ? `${aCorriger(p).length} point(s) à corriger` : "Rien à corriger")))),
-      ...(groupes.size ? [carte("À corriger, par ordre d'importance", el("ul", { class: "controles" }, [...groupes.values()].map(({ c, sites }) => el("li", {}, badge(c.ton, { critique: "Critique", haute: "Haute", moyenne: "Moyenne" }[c.ton]),
-        el("div", {}, el("strong", {}, c.nom), sites.map(([p, x]) => el("span", { class: "doux" }, `${p.nom} : ${x.texte}`)), el("span", {}, el("b", {}, "À faire "), c.corriger))))))] : []),
+      el("div", { class: "grille notes" }, ps.map(p => el("a", { class: "carte", href: `#/site/${p.id}/securite` }, anneau(p.securite.note, tonNote(p.securite.note)),
+        el("div", {}, el("strong", {}, p.nom), el("span", {}, appreciation(p.securite.note)), el("span", { class: "doux" }, aCorriger(p).length ? `${pluriel(aCorriger(p).length, "point")} à corriger` : "Rien à corriger"))))),
+      ...(groupes.size ? [carte("À corriger, par ordre d'importance", el("ul", { class: "controles" }, [...groupes.values()].map(({ c, sites }) => el("li", {}, badge(c.ton, GRAVITES[c.ton]),
+        el("div", {}, el("strong", {}, c.nom), sites.length > 1 && sites.every(([, x]) => brut(x) === brut(c)) ? [el("span", { class: "doux" }, brut(c)), el("div", { class: "puces" }, sites.map(([p]) => puceSite(p)))]
+          : el("ul", { class: "touches" }, sites.map(([p, x]) => el("li", {}, puceSite(p), el("span", { class: "doux" }, x.texte)))), el("p", { class: "correction" }, el("b", {}, "À faire "), c.corriger))))))] : []),
+      ...ps.filter(p => !p.preuve).map(p => carte(null, el("div", { class: "ligne" }, el("p", {}, el("b", {}, p.nom), " : une partie seulement des points est vérifiée."), el("a", { href: `#/site/${p.id}/securite` }, "Tout vérifier")))),
       matrice(ps, modele));
   };
 }

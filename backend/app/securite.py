@@ -1,11 +1,11 @@
 """Audit de sécurité fait de l'extérieur, sans rien forcer : lecture de pages publiques et de réglages visibles.
 
-Chaque contrôle est indépendant et rend {id, nom, ton, court, texte, corriger}. Un contrôle impossible reste
+Chaque contrôle est indépendant et rend {id, nom, ton, court, texte, corriger, technique}. Les textes s'adressent à
+tout le monde ; `technique` donne à un développeur l'adresse ou le réglage exact. Un contrôle impossible reste
 « inconnu », jamais « ok ». Une valeur secrète trouvée n'est ni enregistrée ni affichée.
 """
 import asyncio
 import re
-import socket
 import ssl
 import time
 import warnings
@@ -14,7 +14,10 @@ from urllib.parse import urljoin, urlsplit
 import httpx
 
 from .config import SEUILS
-from .sondes import client, filtre
+from .plateformes import code_preuve, hote
+from .reseau import client, connecter
+from .reseau import lire as _lire
+from .sondes import filtre
 
 FICHIERS = {
     **dict.fromkeys(("/.env", "/.env.local", "/.env.production", "/backend/.env"), re.compile(rb"(?m)^\s*(export\s+)?[A-Z][A-Z0-9_]{2,}\s*=")),
@@ -41,18 +44,8 @@ ORIGINE = "https://controle-monitor.example"
 POIDS = {"critique": 40, "haute": 15, "moyenne": 5}
 
 
-def resultat(ton, court, texte, corriger=""):
-    return {"ton": ton, "court": court, "texte": texte, "corriger": corriger}
-
-
-async def _lire(c, url, taille=65536, **kw):
-    corps = b""
-    async with c.stream("GET", url, **kw) as r:
-        async for bloc in r.aiter_bytes():
-            corps += bloc
-            if len(corps) >= taille:
-                break
-    return r, corps
+def resultat(ton, court, texte, corriger="", technique=""):
+    return {"ton": ton, "court": court, "texte": texte, "corriger": corriger, "technique": technique}
 
 
 def racines(p):
@@ -72,8 +65,9 @@ async def _trouver(c, p, motifs):
 
 async def fichiers(c, p):
     t = await _trouver(c, p, FICHIERS)
-    return resultat("critique", "Exposés", ", ".join(t), "Bloquer l'accès immédiatement, puis changer TOUS les secrets que contient ce fichier.") if t \
-        else resultat("ok", "Protégés", "Aucun fichier de configuration, dépôt ou sauvegarde accessible.")
+    return resultat("critique", "Accessibles", "Des fichiers privés de votre site peuvent être téléchargés par n'importe qui.",
+                    "Faites bloquer l'accès tout de suite, puis changez tous les mots de passe et clés qu'ils contiennent.", ", ".join(t)) if t \
+        else resultat("ok", "Protégés", "Vos fichiers privés et vos sauvegardes ne sont pas accessibles.")
 
 
 async def _scripts(c, p):
@@ -90,31 +84,34 @@ async def cles_publiees(c, p):
     textes = [("la page", page)] + [(urlsplit(a).path, corps) for a, (_, corps) in zip(
         adresses, await asyncio.gather(*(_lire(c, a, 3_000_000) for a in adresses)), strict=True)]
     t = [f"{nom} dans {ou}" for ou, corps in textes for nom, motif in SECRETS.items() if motif.search(corps)]
-    return resultat("critique", "Clé visible", "; ".join(t), "Révoquer cette clé tout de suite chez le fournisseur, puis la déplacer côté serveur.") if t \
-        else resultat("ok", "Aucune", f"Aucune clé secrète connue dans la page et ses {len(adresses)} scripts.")
+    return resultat("critique", "Clé visible", "Une clé secrète est lisible par tous dans le code de vos pages.",
+                    "Annulez cette clé tout de suite chez le service concerné, puis faites-la retirer de la page.", "; ".join(t)) if t \
+        else resultat("ok", "Aucune", "Aucune clé secrète connue n'est visible dans votre page d'accueil.")
 
 
 async def code_source(c, p):
     _, adresses = await _scripts(c, p)
     if not adresses:
-        return resultat("ok", "Protégé", "Aucun script à contrôler.")
+        return resultat("ok", "Protégé", "Rien à contrôler sur ce site.")
     r = await asyncio.gather(*(_lire(c, a.split("?")[0] + ".map", 4096) for a in adresses[:6]))
     t = [a for a, (rep, corps) in zip(adresses, r, strict=False) if rep.status_code == 200 and b'"version"' in corps]
-    return resultat("moyenne", "Lisible", f"Le code d'origine se télécharge : {urlsplit(t[0]).path}.map", "Désactiver productionBrowserSourceMaps dans next.config.") if t \
+    return resultat("moyenne", "Lisible", "Le code d'origine de votre site peut être téléchargé, ce qui aide à le copier ou à chercher ses failles.",
+                    "Demandez à ne plus publier les fichiers « source map ».", f"{t[0]}.map (Next.js : productionBrowserSourceMaps)") if t \
         else resultat("ok", "Protégé", "Le code d'origine du site n'est pas téléchargeable.")
 
 
 async def debug(c, p):
     pages = await asyncio.gather(*(_lire(c, r + "/monitor-page-inexistante") for r in racines(p)))
-    return resultat("critique", "Actif", "Les pages d'erreur Django révèlent la configuration.",
-                    "Mettre DEBUG=False dans les variables du serveur et redéployer.") \
-        if any(b"DEBUG = True" in corps for _, corps in pages) else resultat("ok", "Désactivé", "Les pages d'erreur ne révèlent rien.")
+    return resultat("critique", "Trop bavards", "Les pages d'erreur de votre site révèlent sa configuration interne.",
+                    "Faites désactiver le mode de mise au point (« debug ») sur le site en ligne.", "Django : DEBUG=False") \
+        if any(b"DEBUG = True" in corps for _, corps in pages) else resultat("ok", "Discrets", "Les pages d'erreur ne révèlent rien.")
 
 
 async def diagnostic(c, p):
     t = await _trouver(c, p, DIAGNOSTIC)
-    return resultat("moyenne", "Visibles", f"Page technique ouverte à tous : {', '.join(t)}", "Supprimer cette page ou la réserver aux administrateurs.") if t \
-        else resultat("ok", "Protégées", "Aucune page de diagnostic publique trouvée.")
+    return resultat("moyenne", "Visibles", "Une page interne, utile aux seuls techniciens, est ouverte à tous.",
+                    "Faites supprimer cette page, ou réservez-la aux administrateurs.", ", ".join(t)) if t \
+        else resultat("ok", "Protégées", "Aucune page interne ouverte au public.")
 
 
 async def versions(c, p):
@@ -122,8 +119,9 @@ async def versions(c, p):
     for racine in racines(p):
         r, _ = await _lire(c, racine + "/")
         t += [f"{k} : {v}" for k in ("server", "x-powered-by") if (v := r.headers.get(k, "")) and (re.search(r"\d", v) or k == "x-powered-by")]
-    return resultat("moyenne", "Annoncées", "; ".join(dict.fromkeys(t)), "Masquer ces en-têtes (poweredByHeader: false dans next.config).") if t \
-        else resultat("ok", "Masquées", "Les logiciels et leurs versions ne sont pas annoncés.")
+    return resultat("moyenne", "Annoncés", "Votre site annonce les logiciels qu'il utilise, ce qui aide un pirate à choisir ses attaques.",
+                    "Demandez à masquer cette information.", "; ".join(dict.fromkeys(t))) if t \
+        else resultat("ok", "Masqués", "Votre site n'annonce pas les logiciels qu'il utilise.")
 
 
 # ---------- Portes d'entrée ----------
@@ -133,15 +131,16 @@ async def administration(c, p):
         r, corps = await _lire(c, racine + "/admin/login/")
         return racine + "/admin/" if r.status_code == 200 and b"csrfmiddlewaretoken" in corps else None
     t = [u for u in await asyncio.gather(*map(un, racines(p))) if u]
-    return resultat("moyenne", "Ouverte à tous", f"Page de connexion à l'adresse habituelle, première visée par les robots : {', '.join(t)}",
-                    "Changer l'adresse de l'admin Django, limiter les essais et activer la double authentification.") if t \
-        else resultat("ok", "Non trouvée", "Pas d'administration Django à l'adresse habituelle.")
+    return resultat("moyenne", "Facile à trouver", "La page de connexion des administrateurs est à l'adresse habituelle, la première essayée par les robots.",
+                    "Faites changer cette adresse, limitez le nombre d'essais et activez la double vérification.", ", ".join(t)) if t \
+        else resultat("ok", "Non trouvée", "La page des administrateurs n'est pas à une adresse habituelle.")
 
 
 async def documentation(c, p):
     t = await _trouver(c, p, DOCS)
-    return resultat("moyenne", "Publique", f"Le plan complet de l'API est lisible : {', '.join(t)}", "La réserver aux administrateurs ou la désactiver en production.") if t \
-        else resultat("ok", "Privée", "Aucune documentation d'API publique trouvée.")
+    return resultat("moyenne", "Public", "Le mode d'emploi technique de votre site est lisible par tous : il montre où chercher des failles.",
+                    "Réservez-le aux administrateurs ou faites-le désactiver.", ", ".join(t)) if t \
+        else resultat("ok", "Privé", "Aucun mode d'emploi technique n'est public.")
 
 
 async def cors(c, p):
@@ -153,8 +152,8 @@ async def cors(c, p):
                 ouvert.append((p[g]["url"], r.headers.get("access-control-allow-credentials") == "true"))
     if not ouvert:
         return resultat("ok", "Limité", "Un site inconnu ne peut pas utiliser la session de vos visiteurs.")
-    return resultat("haute" if any(x for _, x in ouvert) else "moyenne", "Ouvert", f"N'importe quel site est accepté par {ouvert[0][0]}",
-                    "Dans django-cors-headers, lister vos domaines dans CORS_ALLOWED_ORIGINS et retirer CORS_ALLOW_ALL_ORIGINS.")
+    return resultat("haute" if any(x for _, x in ouvert) else "moyenne", "Ouvert", "N'importe quel autre site peut interroger le vôtre au nom de vos visiteurs.",
+                    "Demandez à n'autoriser que vos propres adresses.", f"CORS trop permissif : {ouvert[0][0]} (Django : CORS_ALLOWED_ORIGINS)")
 
 
 # ---------- Échanges ----------
@@ -168,8 +167,9 @@ async def https(c, p):
             continue  # port 80 fermé : rien ne circule en clair
         if not (r.is_redirect and r.headers.get("location", "").startswith("https://")):
             clairs.append(racine.replace("https://", "http://"))
-    return resultat("haute", "Non forcé", f"Pas de renvoi vers la version chiffrée : {', '.join(clairs)}", "Rediriger tout le trafic HTTP vers HTTPS.") if clairs \
-        else resultat("ok", "Forcé", "Les visites non chiffrées sont renvoyées vers HTTPS.")
+    return resultat("haute", "Pas toujours", "Votre site s'ouvre aussi sans le cadenas : ce que tapent vos visiteurs peut alors être lu.",
+                    "Activez chez votre hébergeur le renvoi automatique vers https.", ", ".join(clairs)) if clairs \
+        else resultat("ok", "Toujours", "Vos visiteurs passent toujours par la connexion sécurisée (cadenas).")
 
 
 def _accepte_ancien_tls(hote):
@@ -179,7 +179,7 @@ def _accepte_ancien_tls(hote):
         x.check_hostname, x.verify_mode = False, ssl.CERT_NONE  # seul le protocole nous intéresse ici
         x.minimum_version, x.maximum_version = ssl.TLSVersion.TLSv1, ssl.TLSVersion.TLSv1_1
         x.set_ciphers("ALL:@SECLEVEL=0")
-    with socket.create_connection((hote, 443), timeout=10) as s:
+    with connecter(hote) as s:
         try:
             with x.wrap_socket(s, server_hostname=hote):
                 return True
@@ -190,9 +190,9 @@ def _accepte_ancien_tls(hote):
 async def chiffrement(c, p):
     hotes = [urlsplit(r).hostname for r in racines(p)]
     vieux = [h for h, v in zip(hotes, await asyncio.gather(*(asyncio.to_thread(_accepte_ancien_tls, h) for h in hotes)), strict=True) if v]
-    return resultat("moyenne", "Ancien accepté", f"TLS 1.0 ou 1.1, abandonnés depuis 2021, sont acceptés par {', '.join(vieux)}",
-                    "Exiger TLS 1.2 au minimum chez l'hébergeur, ou passer par Cloudflare avec ce réglage.") if vieux \
-        else resultat("ok", "Moderne", "Seuls TLS 1.2 et 1.3 sont acceptés.")
+    return resultat("moyenne", "Trop ancien", "Votre site accepte encore une ancienne protection, abandonnée car trop fragile.",
+                    "Demandez à votre hébergeur de n'accepter que les versions récentes.", f"TLS 1.0 ou 1.1 accepté par {', '.join(vieux)} ; exiger TLS 1.2") if vieux \
+        else resultat("ok", "Récent", "Les échanges avec vos visiteurs utilisent une protection récente.")
 
 
 async def entetes(c, p):
@@ -204,8 +204,9 @@ async def entetes(c, p):
         "Referrer-Policy": "referrer-policy" in h, "Permissions-Policy": "permissions-policy" in h,
     }
     m = [nom for nom, present in tous.items() if not present]
-    return resultat("moyenne", f"{len(tous) - len(m)} sur {len(tous)}", f"Manquants : {', '.join(m)}.", "Les ajouter dans headers() de next.config.") if m \
-        else resultat("ok", "Complets", f"Les {len(tous)} en-têtes contrôlés sont présents.")
+    return resultat("moyenne", f"{len(tous) - len(m)} sur {len(tous)}", "Votre site n'active pas toutes les protections que proposent les navigateurs.",
+                    "Demandez à votre développeur de les ajouter : c'est rapide.", f"En-têtes manquants : {', '.join(m)}") if m \
+        else resultat("ok", "Complètes", "Toutes les protections des navigateurs sont activées.")
 
 
 async def cookies(c, p):
@@ -222,9 +223,9 @@ async def cookies(c, p):
                 manque.append("HttpOnly")
             if manque:
                 pb.append(f"{nom} sans {' ni '.join(manque)}")
-    return resultat("moyenne", "À durcir", "; ".join(dict.fromkeys(pb)), "Dans Django : SESSION_COOKIE_SECURE et CSRF_COOKIE_SECURE à True.") if pb \
-        else resultat("ok", "Protégés", f"{n} cookie{'s' if n > 1 else ''} de connexion contrôlé{'s' if n > 1 else ''}, bien configuré{'s' if n > 1 else ''}." if n
-                      else "Aucun cookie de connexion déposé par les pages contrôlées.")
+    return resultat("moyenne", "À renforcer", "La connexion de vos utilisateurs pourrait être mieux protégée contre le vol.",
+                    "Demandez à votre développeur de renforcer les cookies de connexion.", "; ".join(dict.fromkeys(pb))) if pb \
+        else resultat("ok", "Protégée", "La connexion de vos utilisateurs est bien protégée." if n else "Rien à protéger sur les pages contrôlées.")
 
 
 # ---------- Domaine ----------
@@ -246,25 +247,28 @@ async def courriel(c, p):
     m = ([] if spf else ["SPF absent"]) + ([] if dmarc else ["DMARC absent"])
     if dmarc and re.search(r"(?i)\bp\s*=\s*none", dmarc[0]):
         m.append("DMARC en simple observation")
-    return resultat("moyenne", "Usurpable", f"Un escroc peut envoyer des e-mails à votre nom : {', '.join(m)}.",
-                    "Ajouter les enregistrements DNS SPF et DMARC, puis passer DMARC à p=quarantine. Brevo fournit les valeurs.") if m \
-        else resultat("ok", "Protégés", "SPF et DMARC empêchent d'envoyer des e-mails à votre nom.")
+    return resultat("moyenne", "Imitables", "Un escroc peut envoyer des e-mails en se faisant passer pour vous.",
+                    "Activez la protection de vos e-mails là où vous gérez votre nom de domaine.", f"{', '.join(m)} ; viser p=quarantine") if m \
+        else resultat("ok", "Protégés", "Il est difficile d'envoyer de faux e-mails à votre nom.")
 
 
 async def parefeu(c, p):
     r, _ = await _lire(c, p["site"]["url"])
-    return resultat("ok", "Actif", "Le trafic passe par Cloudflare.") if "cf-ray" in r.headers \
-        else resultat("moyenne", "Inactif", "Le trafic ne passe pas par Cloudflare : aucune attaque n'est filtrée en amont.",
-                      "Dans Cloudflare > DNS, activer le nuage orange, après avoir réglé SSL/TLS sur « Full (strict) ».")
+    return resultat("ok", "Actif", "Un filtre arrête une partie des attaques avant votre site.") if {"cf-ray", "x-sucuri-id", "x-iinfo"} & set(r.headers) \
+        else resultat("moyenne", "Non trouvé", "Aucun filtre connu ne protège votre site : les attaques lui arrivent directement.",
+                      "Un service comme Cloudflare, gratuit pour un petit site, peut les filtrer.",
+                      "Cloudflare : activer le proxy (nuage orange) avec SSL/TLS en « Full (strict) »")
 
 
 CONTROLES = (
-    ("fichiers", "Fichiers sensibles", fichiers), ("cles", "Clés secrètes dans le code", cles_publiees), ("debug", "Mode DEBUG", debug),
-    ("https", "HTTPS obligatoire", https), ("cors", "Accès depuis d'autres sites", cors), ("admin", "Page d'administration", administration),
-    ("chiffrement", "Chiffrement", chiffrement), ("entetes", "En-têtes de protection", entetes), ("cookies", "Cookies", cookies),
-    ("courriel", "E-mails à votre nom", courriel), ("parefeu", "Pare-feu Cloudflare", parefeu), ("docs", "Documentation de l'API", documentation),
-    ("diagnostic", "Pages techniques", diagnostic), ("sources", "Code source", code_source), ("versions", "Versions des logiciels", versions),
+    ("fichiers", "Fichiers privés", fichiers), ("cles", "Clés secrètes", cles_publiees), ("debug", "Messages d'erreur", debug),
+    ("https", "Connexion sécurisée", https), ("cors", "Accès depuis d'autres sites", cors), ("admin", "Page d'administration", administration),
+    ("chiffrement", "Protection des échanges", chiffrement), ("entetes", "Protections du navigateur", entetes), ("cookies", "Connexion des utilisateurs", cookies),
+    ("courriel", "E-mails à votre nom", courriel), ("parefeu", "Filtre contre les attaques", parefeu), ("docs", "Mode d'emploi technique", documentation),
+    ("diagnostic", "Pages internes", diagnostic), ("sources", "Code du site", code_source), ("versions", "Logiciels utilisés", versions),
 )
+# Ce que voit un visiteur ordinaire. Les autres contrôles cherchent des failles : réservés à qui prouve que le site est à lui.
+POUR_TOUS = {"https", "entetes", "courriel", "parefeu", "versions"}
 
 
 async def _refuser_filtre(r):
@@ -273,6 +277,8 @@ async def _refuser_filtre(r):
 
 
 async def auditer(p):
+    if p.get("api") and not _meme_domaine(p):  # la preuve porte sur le domaine du site, pas sur celui d'un tiers
+        p = {**p, "api": None}
     limite = httpx.Limits(max_connections=6)  # rester discret : un audit ne doit pas ressembler à une attaque
     async with client(follow_redirects=False, limits=limite) as c:
         c.event_hooks = {"response": [_refuser_filtre]}
@@ -281,9 +287,34 @@ async def auditer(p):
                 async with asyncio.timeout(60):
                     r = await f(c, p)
             except (httpx.HTTPError, OSError, ValueError, KeyError):  # TimeoutError est une OSError
-                r = resultat("inconnu", "Inconnu", "Contrôle impossible pour le moment, nouvel essai dans une heure.")
+                r = resultat("inconnu", "Inconnu", "Vérification impossible pour le moment. Nouvel essai dans une heure.")
             return {"id": cle, "nom": nom, **r}
-        return await asyncio.gather(*(un(*x) for x in CONTROLES))
+        return await asyncio.gather(*(un(*x) for x in CONTROLES if p["preuve"] or x[0] in POUR_TOUS))
+
+
+def _meme_domaine(p):
+    site, api = hote(p["site"]["url"]), hote(p["api"]["url"])
+    return api == site or api.endswith("." + site)
+
+
+async def prouver(p):
+    """Cherche le code du propriétaire : fichier, balise dans la page d'accueil ou enregistrement du domaine."""
+    code, racine = code_preuve(p), racines(p)[0]
+    async with client(follow_redirects=False) as c:
+        async def fichier():
+            r, corps = await _lire(c, racine + "/monitor.txt", 200)
+            return r.status_code == 200 and corps.strip() == code.encode()
+
+        async def balise():
+            r, corps = await _lire(c, racine + "/", 500_000, follow_redirects=True)
+            if hote(str(r.url)) != hote(racine):
+                return False  # arrivé ailleurs : la page n'est pas celle du site
+            balises = re.findall(rb"<meta\b[^>]*>", corps, re.I)
+            return any(b"monitor-verification" in b and code.encode() in b for b in balises)
+
+        async def domaine():
+            return any(t.strip() == f"monitor-verification={code}" for t in await _txt(c, hote(racine)))
+        return True in await asyncio.gather(fichier(), balise(), domaine(), return_exceptions=True)
 
 
 def completer(nouveaux, anciens):
@@ -296,9 +327,9 @@ def completer(nouveaux, anciens):
 
 def _echeance(cle, nom, jours, seuil, ton_seuil, grave, corriger):
     if jours is None:
-        return {"id": cle, "nom": nom, **resultat("inconnu", "Inconnu", "Échéance non trouvée.")}
+        return {"id": cle, "nom": nom, **resultat("inconnu", "Inconnu", "Date non trouvée. Notez-la dans votre agenda.")}
     ton = "critique" if jours <= grave else ton_seuil if jours <= seuil else "ok"
-    return {"id": cle, "nom": nom, **resultat(ton, f"{jours} j", f"Expire dans {jours} jours.", "" if ton == "ok" else corriger)}
+    return {"id": cle, "nom": nom, **resultat(ton, f"{jours} j", f"Valable encore {jours} jours.", "" if ton == "ok" else corriger)}
 
 
 def bilan(base, p):
@@ -309,9 +340,10 @@ def bilan(base, p):
     logiciel = base.etat(f"stats:{pid}") or {}
     if controles:
         controles = controles + [
-            _echeance("certificat", "Certificat HTTPS", min(certificats, default=None), SEUILS["certificat_jours"], "haute", 3, "Vérifier le domaine chez l'hébergeur."),
+            _echeance("certificat", "Certificat du cadenas", min(certificats, default=None), SEUILS["certificat_jours"], "haute", 3,
+                      "Vérifiez chez votre hébergeur que le renouvellement automatique fonctionne."),
             _echeance("domaine", "Nom de domaine", base.etat(f"domaine:{pid}"), SEUILS["domaine_jours"], "moyenne", 7,
-                      "Renouveler le domaine et activer le renouvellement automatique."),
+                      "Renouvelez votre nom de domaine et activez le renouvellement automatique."),
             *([{"id": "django", "nom": "Version de Django", **version_django(logiciel["django"])}] if logiciel.get("django") else [])]
     note = max(0, 100 - sum(POIDS.get(c["ton"], 0) for c in controles)) if any(c["ton"] != "inconnu" for c in controles) else None
     return {"note": note, "controles": controles}
@@ -325,7 +357,7 @@ def version_django(v, mois=None):
     serie = ".".join(v.split(".")[:2])
     fin = DJANGO_FIN.get(serie)
     if fin is None and serie.split(".")[0].isdigit() and int(serie.split(".")[0]) >= 5:
-        return resultat("inconnu", v, "Version inconnue du moniteur.")
+        return resultat("inconnu", v, "Version trop récente pour être vérifiée.")
     if fin is None or fin < (mois or time.strftime("%Y-%m")):
         return resultat("haute", v, f"Django {v} ne reçoit plus de correctifs de sécurité.", "Passer à Django 5.2, maintenu jusqu'en avril 2028.")
     return resultat("ok", v, f"Django {serie} reçoit des correctifs jusqu'en {fin[5:]}/{fin[:4]}.")

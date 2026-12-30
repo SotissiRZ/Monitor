@@ -22,9 +22,15 @@ CREATE TABLE IF NOT EXISTS alertes(
 CREATE INDEX IF NOT EXISTS i_alertes ON alertes(fin, debut);
 CREATE TABLE IF NOT EXISTS plateformes(
   id TEXT PRIMARY KEY, nom TEXT, site TEXT, attendu_site TEXT, api TEXT, attendu_api TEXT, jeton TEXT DEFAULT '',
-  stats TEXT DEFAULT '', cle_stats TEXT DEFAULT '');
+  stats TEXT DEFAULT '', cle_stats TEXT DEFAULT '', proprietaire INTEGER, preuve INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS comptes(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT UNIQUE, mdp TEXT, cree INTEGER, verifie INTEGER DEFAULT 0,
+  admin INTEGER DEFAULT 0, alertes INTEGER DEFAULT 1, envoi TEXT DEFAULT '', prenom TEXT DEFAULT '', nom TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS sessions(empreinte TEXT PRIMARY KEY, compte INTEGER, expire INTEGER);
+CREATE TABLE IF NOT EXISTS liens(empreinte TEXT PRIMARY KEY, email TEXT, expire INTEGER);
 CREATE TABLE IF NOT EXISTS visites(jour TEXT, plateforme TEXT, empreinte TEXT, PRIMARY KEY(jour, plateforme, empreinte));
 CREATE TABLE IF NOT EXISTS pages(jour TEXT, plateforme TEXT, chemin TEXT, n INTEGER, PRIMARY KEY(jour, plateforme, chemin));
+CREATE TABLE IF NOT EXISTS provenances(jour TEXT, plateforme TEXT, genre TEXT, nom TEXT, n INTEGER, PRIMARY KEY(jour, plateforme, genre, nom));
 -- Relevés de l'ancien contrôle de sécurité, remplacé par l'audit complet.
 DELETE FROM etats WHERE cle LIKE 'securite:%';
 DELETE FROM alertes WHERE cle LIKE 'entetes:%' OR cle LIKE 'fuite:%' OR cle LIKE 'debug:%';
@@ -40,8 +46,13 @@ class Base:
         self.cx.row_factory = sqlite3.Row
         self.cx.executescript(SCHEMA)
         presentes = {r["name"] for r in self.cx.execute("PRAGMA table_info(plateformes)")}
-        for colonne in {"stats", "cle_stats"} - presentes:  # bases créées avant le connecteur
-            self.cx.execute(f"ALTER TABLE plateformes ADD COLUMN {colonne} TEXT DEFAULT ''")
+        ajouts = {"stats": "TEXT DEFAULT ''", "cle_stats": "TEXT DEFAULT ''", "proprietaire": "INTEGER", "preuve": "INTEGER DEFAULT 0"}
+        for colonne in ajouts.keys() - presentes:  # bases créées avant le connecteur ou avant les comptes
+            self.cx.execute(f"ALTER TABLE plateformes ADD COLUMN {colonne} {ajouts[colonne]}")
+        presentes = {r["name"] for r in self.cx.execute("PRAGMA table_info(comptes)")}
+        for colonne in {"prenom", "nom"} - presentes:
+            self.cx.execute(f"ALTER TABLE comptes ADD COLUMN {colonne} TEXT DEFAULT ''")
+        self.cx.execute("CREATE INDEX IF NOT EXISTS i_proprietaire ON plateformes(proprietaire)")
 
     def lire(self, sql, *args):
         with self.verrou:
@@ -83,3 +94,6 @@ class Base:
         self.ecrire("DELETE FROM alertes WHERE fin<?", limite)
         self.ecrire("DELETE FROM visites WHERE jour<?", jour)
         self.ecrire("DELETE FROM pages WHERE jour<?", jour)
+        self.ecrire("DELETE FROM provenances WHERE jour<?", jour)
+        self.ecrire("DELETE FROM sessions WHERE expire<?", int(time.time()))
+        self.ecrire("DELETE FROM liens WHERE expire<?", int(time.time()))
