@@ -78,12 +78,14 @@ En option, pour chaque site : l'adresse de santé de son API, un texte qui doit 
 | Disponibilité | Site et API joignables, avec contrôle du contenu | 1 min | Actif |
 | | Disponibilité sur 24 h et 30 jours, durée des incidents | 1 min | Actif |
 | | Base de données et cache, via le point de santé de l'API | 1 min | Actif, sauf ZinaFast |
+| | Pages importantes (connexion, inscription, paiement…), avec texte attendu facultatif | 1 min | À choisir par site |
+| | Sauvegardes et tâches automatiques, par un signal envoyé à chaque réussite | 1 min | À brancher, Monitor en ligne |
 | Performance | Temps de réponse, comparé à la normale sur 7 jours | 1 min | Actif |
 | | Temps de réponse au 95e centile du trafic réel | 5 min | Jeton |
 | | Nombre de requêtes par type de réponse (2xx à 5xx) | 5 min | Jeton |
 | Ressources | Processeur, mémoire et disque par service | 5 min | Jeton |
 | | État et historique des déploiements | 5 min | Jeton |
-| Échéances | Certificats HTTPS et noms de domaine | 1 h / 24 h | Actif |
+| Échéances | Certificats HTTPS et noms de domaine. Date saisie à la main si elle est introuvable (`.bf`) | 1 h / 24 h | Actif |
 | Sécurité | Fuites : fichiers sensibles, clés secrètes dans le code du site, mode DEBUG, pages techniques, code source, versions | 1 h | Actif |
 | | Accès : HTTPS obligatoire, chiffrement, en-têtes, cookies de connexion, accès depuis d'autres sites, administration, documentation de l'API | 1 h | Actif |
 | | Domaine : usurpation des e-mails (SPF, DMARC), pare-feu Cloudflare | 1 h | Actif |
@@ -92,7 +94,7 @@ En option, pour chaque site : l'adresse de santé de son API, un texte qui doit 
 | Visiteurs | Visiteurs par jour (estimation), pages les plus vues | 5 min | Jeton |
 | Utilisateurs | Comptes, inscriptions, connexions, activité du site (commandes, rendez-vous…) | 5 min | Connecteur |
 | | Pays, parcours | — | Prévu |
-| Applications | Erreurs détaillées, tâches de fond, paiements | — | Prévu |
+| Applications | Erreurs détaillées, paiements | — | Prévu |
 
 ### Visiteurs, quel que soit l'hébergeur
 
@@ -109,6 +111,8 @@ En option, pour chaque site : l'adresse de santé de son API, un texte qui doit 
 | 🔴 Critique | Attaque sur les comptes | 50 échecs de connexion en 15 min |
 | 🔴 Critique | Disque presque plein | 95 % |
 | 🔴 Critique | Certificat ou domaine sur le point d'expirer | 3 jours / 7 jours |
+| 🟠 Haute | Page importante en panne alors que le site répond | 2 contrôles ratés de suite |
+| 🟠 Haute | Tâche automatique en échec ou silencieuse | Dès l'échec, ou période dépassée : +30 min (heure), +3 h (jour), +1 j (semaine), +2 j (mois) |
 | 🟠 Haute | Nouveau compte administrateur | Dès détection |
 | 🟠 Haute | HTTPS non forcé, accès ouvert à tout site, Django non maintenu | Dès détection |
 | 🟠 Haute | Service instable | 3 coupures en 1 h |

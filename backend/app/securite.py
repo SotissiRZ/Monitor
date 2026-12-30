@@ -14,7 +14,7 @@ from urllib.parse import urljoin, urlsplit
 import httpx
 
 from .config import SEUILS
-from .plateformes import code_preuve, hote
+from .plateformes import code_preuve, hote, jours_domaine
 from .reseau import client, connecter
 from .reseau import lire as _lire
 from .sondes import filtre
@@ -327,7 +327,9 @@ def completer(nouveaux, anciens):
 
 def _echeance(cle, nom, jours, seuil, ton_seuil, grave, corriger):
     if jours is None:
-        return {"id": cle, "nom": nom, **resultat("inconnu", "Inconnu", "Date non trouvée. Notez-la dans votre agenda.")}
+        return {"id": cle, "nom": nom, **resultat("inconnu", "Inconnu", "Date non trouvée automatiquement.")}
+    if jours < 0:
+        return {"id": cle, "nom": nom, **resultat("critique", "Expiré", "La date est dépassée.", corriger)}
     ton = "critique" if jours <= grave else ton_seuil if jours <= seuil else "ok"
     return {"id": cle, "nom": nom, **resultat(ton, f"{jours} j", f"Valable encore {jours} jours.", "" if ton == "ok" else corriger)}
 
@@ -342,7 +344,7 @@ def bilan(base, p):
         controles = controles + [
             _echeance("certificat", "Certificat du cadenas", min(certificats, default=None), SEUILS["certificat_jours"], "haute", 3,
                       "Vérifiez chez votre hébergeur que le renouvellement automatique fonctionne."),
-            _echeance("domaine", "Nom de domaine", base.etat(f"domaine:{pid}"), SEUILS["domaine_jours"], "moyenne", 7,
+            _echeance("domaine", "Nom de domaine", jours_domaine(base, p), SEUILS["domaine_jours"], "moyenne", 7,
                       "Renouvelez votre nom de domaine et activez le renouvellement automatique."),
             *([{"id": "django", "nom": "Version de Django", **version_django(logiciel["django"])}] if logiciel.get("django") else [])]
     note = max(0, 100 - sum(POIDS.get(c["ton"], 0) for c in controles)) if any(c["ton"] != "inconnu" for c in controles) else None

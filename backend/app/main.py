@@ -3,7 +3,7 @@ import logging
 import sqlite3
 import time
 from contextlib import asynccontextmanager
-from typing import Annotated
+from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
 import httpx
@@ -11,7 +11,7 @@ from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
-from . import alertes, cloudflare, comptes, config, courbes, plateformes, railway, securite, sondes, stats, visites
+from . import alertes, cloudflare, comptes, config, courbes, plateformes, railway, securite, sondes, stats, suivis, visites
 from .base import Base
 
 logging.getLogger("httpx").setLevel(logging.WARNING)  # une ligne par contrôle noierait les vrais messages
@@ -41,6 +41,7 @@ async def cycle_sondes():
             return await sondes.controler_avec_reprise(reglages["url"], reglages["attendu"])
 
     cibles = list(plateformes.cibles(base))
+    cibles += [(suivis.cible(x), None, "page", x) for x in suivis.pages(base)]
     res = await asyncio.gather(*(controler(r) for _, _, _, r in cibles))
     # Tout est en échec : est-ce les plateformes, ou notre propre connexion ?
     marche["internet"] = any(r["ok"] for r in res) or await sondes.internet_ok()
@@ -391,6 +392,7 @@ def supprimer_compte(saisie: Confirmation, compte: Compte):
     if compte["admin"]:
         raise HTTPException(409, "Le compte du responsable ne peut pas être supprimé.")
     for p in plateformes.lister(base, compte["id"]):
+        suivis.supprimer(base, p["id"])
         plateformes.supprimer(base, p["id"])
         memoire.evenements.pop(p["id"], None)
     comptes.supprimer(base, compte["id"])
@@ -415,7 +417,23 @@ async def visite(request: Request):
     return Response(status_code=204)
 
 
+# ---------- Signaux envoyés par les tâches automatiques ----------
+
+@app.api_route("/api/signal/{jeton}", methods=["GET", "POST"])
+@app.api_route("/api/signal/{jeton}/echec", methods=["GET", "POST"])
+def signal(jeton: str, request: Request):
+    """Sans compte : l'adresse secrète fait foi. Même réponse si elle est inconnue."""
+    if comptes.trop(f"signal:{ip(request)}", 120, 60):
+        raise HTTPException(429, "Trop de signaux.")
+    suivis.signaler(base, jeton, not request.url.path.endswith("/echec"))
+    return {"ok": True}
+
+
 # ---------- Données du tableau de bord ----------
+
+def derniere(cible):
+    return (base.lire("SELECT ts,ok,code,ms,detail FROM mesures WHERE cible=? ORDER BY ts DESC LIMIT 1", cible) or [None])[0]
+
 
 def dispo(cible, jours):
     cle, t = (cible, jours), time.time()
@@ -486,10 +504,14 @@ def etat(compte: Compte):
             "id": pid, "nom": p["nom"], "url": p["site"]["url"], "reglages": {"site": p["site"], "api": p["api"], "stats": p["stats"]},
             "preuve": p["preuve"], "code_preuve": None if p["preuve"] else plateformes.code_preuve(p),
             "cibles": [{"type": g, "url": r["url"], "h24": dispo(c, 1), "j30": dispo(c, 30), "barre": barre(c, 24, 3600),
-                        "dernier": (base.lire("SELECT ts,ok,code,ms,detail FROM mesures WHERE cible=? ORDER BY ts DESC LIMIT 1", c) or [None])[0]}
+                        "dernier": derniere(c)}
                        for c, _, g, r in plateformes.adresses(p)],
             "courbe": tendance(f"{pid}:site"),
-            "certificat": min(certificats) if certificats else None, "domaine": base.etat(f"domaine:{pid}"),
+            "certificat": min(certificats) if certificats else None, "domaine": plateformes.jours_domaine(base, p),
+            "echeance": p["echeance"], "date_a_saisir": suivis.date_a_saisir(base, p),
+            "pages": [{**x, "dernier": derniere(c), "h24": dispo(c, 1), "barre": barre(c, 24, 3600)}
+                      for x in suivis.pages(base, pid) for c in [suivis.cible(x)]],
+            "taches": [{**x, "etat": suivis.situation(x, t)} for x in suivis.taches(base, pid)],
             "securite": securite.bilan(base, p), "stats": base.etat(f"stats:{pid}"), "source_stats": base.etat(f"source_stats:{pid}"),
             "attaques": sum(e[1] != "requete" for e in memoire.recents(pid)) if releve_ok else None,
             "railway": jeton, "source": base.etat(f"source:{pid}"),
@@ -714,9 +736,77 @@ def debrancher_cloudflare(pid: str, compte: Compte):
     return {"ok": True}
 
 
+# ---------- Pages importantes, tâches automatiques, date du domaine ----------
+
+class PageSuivie(BaseModel):
+    nom: str = Field(min_length=1, max_length=60)
+    adresse: str = Field(min_length=1, max_length=300)
+    attendu: str = Field("", max_length=200)
+    forcer: bool = False
+
+
+class Tache(BaseModel):
+    nom: str = Field(min_length=1, max_length=60)
+    frequence: Literal["heure", "jour", "semaine", "mois"]
+
+
+class Echeance(BaseModel):
+    date: str = Field("", max_length=10)  # vide : retirer
+
+
+def nomme(saisie):
+    if not (nom := saisie.nom.strip()):
+        raise HTTPException(422, "Donnez un nom.")
+    return nom
+
+
+@app.post("/api/plateformes/{pid}/pages", status_code=201)
+async def suivre_page(pid: str, saisie: PageSuivie, compte: Compte):
+    p, nom, attendu = mien(pid, compte), nomme(saisie), saisie.attendu.strip()
+    limiter_sites(compte)
+    try:
+        url = await plateformes.normaliser(suivis.adresse(p, saisie.adresse))
+    except ValueError as e:
+        raise HTTPException(422, f"La page : {e}") from None
+    r = await sondes.controler(url, attendu)
+    if not r["ok"] and not saisie.forcer:
+        raise HTTPException(409, f"Cette page ne répond pas bien : {r['detail']}.")
+    mien(pid, compte)  # supprimé entre-temps ?
+    page = propre(suivis.ajouter_page, base, pid, nom, url, attendu)
+    enregistrer(int(time.time()), suivis.cible(page), r)
+    return {"id": page["id"]}
+
+
+@app.delete("/api/plateformes/{pid}/pages/{ident}")
+def oublier_page(pid: str, ident: str, compte: Compte):
+    mien(pid, compte)
+    suivis.retirer_page(base, pid, ident)
+    return {"ok": True}
+
+
+@app.post("/api/plateformes/{pid}/taches", status_code=201)
+def suivre_tache(pid: str, saisie: Tache, compte: Compte):
+    mien(pid, compte)
+    return {"id": propre(suivis.ajouter_tache, base, pid, nomme(saisie), saisie.frequence)}
+
+
+@app.delete("/api/plateformes/{pid}/taches/{ident}")
+def oublier_tache(pid: str, ident: str, compte: Compte):
+    mien(pid, compte)
+    suivis.retirer_tache(base, pid, ident)
+    return {"ok": True}
+
+
+@app.put("/api/plateformes/{pid}/echeance")
+def dater_domaine(pid: str, saisie: Echeance, compte: Compte):
+    p = mien(pid, compte)
+    return {"sites": suivis.poser_echeance(base, p, propre(suivis.lire_echeance, saisie.date))}
+
+
 @app.delete("/api/plateformes/{pid}")
 def supprimer(pid: str, compte: Compte):
     mien(pid, compte)
+    suivis.supprimer(base, pid)
     plateformes.supprimer(base, pid)
     memoire.evenements.pop(pid, None)
     return {"ok": True}

@@ -5,7 +5,7 @@ import re
 import sqlite3
 import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, UTC
+from datetime import UTC, date, datetime, timedelta
 
 os.environ.update(MOT_DE_PASSE="mot-de-passe-de-test", COMPTE_ADMIN="admin@test.fr", BREVO_API_KEY="", ALERTE_EMAIL_DE="")
 import tempfile
@@ -15,7 +15,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from app import alertes, cloudflare, comptes, config, courbes, main, plateformes, railway, reseau, securite, sondes, stats, visites
+from app import alertes, cloudflare, comptes, config, courbes, main, plateformes, railway, reseau, securite, sondes, stats, suivis, visites
 from app.base import Base
 
 ZF = next(p for p in config.PLATEFORMES_INITIALES if p["id"] == "zinafast")
@@ -545,14 +545,14 @@ def test_un_compte_ne_voit_ni_ne_touche_les_sites_des_autres(sans_reseau):
 
 def test_toutes_les_routes_exigent_un_compte():
     """Une route ajoutée plus tard sans protection fait échouer ce test."""
-    publiques = {"/sante", "/api/visite", "/api/acces",
+    publiques = {"/sante", "/api/visite", "/api/acces", "/api/signal/{jeton}", "/api/signal/{jeton}/echec",
                  "/api/connexion", "/api/deconnexion", "/api/comptes", "/api/comptes/lien", "/api/comptes/lien/verifier", "/api/comptes/mot-de-passe"}
     vues, c = 0, TestClient(main.app)
     for route in main.app.routes:
         if route.path not in publiques:
             for methode in route.methods - {"HEAD"}:
                 vues += 1
-                assert c.request(methode, route.path.format(pid="zinafast", aid=1)).status_code == 401, route.path
+                assert c.request(methode, route.path.format(pid="zinafast", aid=1, ident="x")).status_code == 401, route.path
     assert vues >= 13
 
 
@@ -812,3 +812,87 @@ def test_ou_est_gere_le_domaine(monkeypatch, ns, gere, nom):
     monkeypatch.setattr(cloudflare, "client", lambda **_: httpx.AsyncClient(transport=httpx.MockTransport(repondre)))
     d = asyncio.run(cloudflare.domaine("https://boutique.x.co.test/"))
     assert (d["gere"], d["nom"], d["domaine"], d["proxy"]) == (gere, nom, "x.co.test", gere == "cloudflare")
+
+
+# ---------- Pages importantes, tâches, date du domaine ----------
+
+def test_page_importante_en_panne(base):
+    page = suivis.ajouter_page(base, "zinafast", "Connexion", "https://www.zinafast.com/login", "")
+    c = suivis.cible(page)
+    for i in range(3):
+        mesure(base, T - 60 * i, 0, cible=c)
+        mesure(base, T - 60 * i, 1)
+    o = passe(base)
+    assert o[f"panne:{c}"]["gravite"] == "haute" and "Connexion" in o[f"panne:{c}"]["titre"] and "panne:zinafast:site" not in o
+    mesure(base, T + 60, 1, cible=c)
+    assert f"panne:{c}" not in passe(base, T + 60)
+    # Tout le site tombe : une seule alerte, celle du site.
+    for i in range(2, 5):
+        mesure(base, T + 60 * i, 0, cible=c)
+        mesure(base, T + 60 * i, 0)
+    o = passe(base, T + 240)
+    assert "panne:zinafast:site" in o and f"panne:{c}" not in o
+    suivis.retirer_page(base, "zinafast", page["id"])
+    assert not suivis.pages(base) and not base.un("SELECT COUNT(*) FROM mesures WHERE cible=?", c)
+
+
+def test_tache_silencieuse_ou_en_echec(base):
+    ident = suivis.ajouter_tache(base, "zinafast", "Sauvegarde", "jour")
+    cle, jeton = f"tache:{ident}", suivis.taches(base)[0]["jeton"]
+    assert cle not in passe(base, T + 90 * 86400)            # jamais branchée : pas d'alerte
+    suivis.signaler(base, jeton, True)
+    t = suivis.taches(base)[0]["dernier"]
+    assert cle not in passe(base, t + 26 * 3600)             # retard toléré
+    assert "signe de vie" in passe(base, t + 28 * 3600)[cle]["titre"]
+    suivis.signaler(base, jeton, True)
+    assert cle not in passe(base, t + 60)
+    suivis.signaler(base, jeton, False)
+    assert "a échoué" in passe(base, t + 60)[cle]["titre"]
+    suivis.retirer_tache(base, "zinafast", ident)
+    assert cle not in passe(base, t + 90)
+
+
+def test_date_du_domaine_saisie(base):
+    p = plateformes.trouver(base, "sirago")
+    assert "sirago-admin" in plateformes.trouver(base, "sirago-admin")["id"]
+    assert suivis.poser_echeance(base, p, (date.today() + timedelta(days=20)).isoformat()) == ["SiraGo", "SiraGo Admin"]
+    o = passe(base)
+    assert o["domaine:sirago"]["gravite"] == "moyenne" and "20 j" in o["domaine:sirago-admin"]["titre"] and "domaine:zinafast" not in o
+    base.poser("domaine:sirago", 300)                         # la date trouvée automatiquement l'emporte
+    assert plateformes.jours_domaine(base, plateformes.trouver(base, "sirago")) == 300
+    base.ecrire("UPDATE plateformes SET echeance=? WHERE id='sirago-admin'", (date.today() - timedelta(days=2)).isoformat())
+    assert "expiré" in passe(base)["domaine:sirago-admin"]["titre"]
+    for mauvaise in ("2020-01-01", "demain", "2090-01-01"):
+        with pytest.raises(ValueError):
+            suivis.lire_echeance(mauvaise)
+
+
+def test_suivis_par_l_api(sans_reseau, monkeypatch):
+    a, b = client("sua@test.fr", "cinq-girafes-bleues"), client("sub@test.fr", "quatre-lampes-vertes")
+    pid = a.post("/api/plateformes", json={"nom": "Boutique", "site": "https://sua.test/accueil"}).json()["id"]
+    u, page, tache = f"/api/plateformes/{pid}", {"nom": "Panier", "adresse": "/panier"}, {"nom": "Copie", "frequence": "jour"}
+    ident = a.post(u + "/pages", json=page).json()["id"]
+    assert a.post(u + "/pages", json=page).status_code == 422                    # déjà suivie
+    tid = a.post(u + "/taches", json=tache).json()["id"]
+    assert a.post(u + "/taches", json={"nom": "x", "frequence": "siècle"}).status_code == 422
+    for r in (b.post(u + "/pages", json=page), b.delete(f"{u}/pages/{ident}"), b.post(u + "/taches", json=tache),
+              b.delete(f"{u}/taches/{tid}"), b.put(u + "/echeance", json={"date": ""})):
+        assert r.status_code == 404
+    def lire():
+        return a.get("/api/etat").json()["plateformes"][0]
+    p = lire()
+    assert p["pages"][0]["url"] == "https://sua.test/panier" and p["pages"][0]["dernier"]["ok"] and p["taches"][0]["etat"] == "attente"
+    public = TestClient(main.app)
+    jeton = p["taches"][0]["jeton"]
+    assert public.get("/api/signal/inconnu").json() == public.get(f"/api/signal/{jeton}").json() and lire()["taches"][0]["etat"] == "ok"
+    public.post(f"/api/signal/{jeton}/echec")
+    assert lire()["taches"][0]["etat"] == "echec"
+    assert a.put(u + "/echeance", json={"date": "2001-01-01"}).status_code == 422
+
+    async def casse(url, attendu=None):
+        return {"ok": False, "code": 404, "ms": 5, "detail": "page introuvable (code 404)"}
+    monkeypatch.setattr(sondes, "controler", casse)
+    autre = {"nom": "Vieux", "adresse": "/vieux"}
+    assert a.post(u + "/pages", json=autre).status_code == 409 and a.post(u + "/pages", json={**autre, "forcer": True}).status_code == 201
+    a.delete(u)
+    assert "sua.test" not in "\n".join(main.base.cx.iterdump())

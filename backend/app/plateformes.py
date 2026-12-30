@@ -6,6 +6,7 @@ import hmac
 import re
 import secrets
 import unicodedata
+from datetime import date
 from urllib.parse import urlsplit
 
 from cryptography.fernet import Fernet, InvalidToken
@@ -55,7 +56,7 @@ def jeton(base, pid):
 def _fiche(r):
     return {"id": r["id"], "nom": r["nom"], "proprietaire": r["proprietaire"], "preuve": bool(r["preuve"]),
             "jeton": bool(r["jeton"]), "stats": r["stats"],
-            "cf": bool(r["cle_cf"]),
+            "cf": bool(r["cle_cf"]), "echeance": r["echeance"],
             "site": {"url": r["site"], "attendu": r["attendu_site"]},
             "api": {"url": r["api"], "attendu": r["attendu_api"]} if r["api"] else None}
 
@@ -70,6 +71,14 @@ def lister(base, compte=None):
 def trouver(base, pid):
     r = base.lire("SELECT * FROM plateformes WHERE id=?", pid)
     return _fiche(r[0]) if r else None
+
+
+def jours_domaine(base, p):
+    """Jours avant l'expiration du domaine : date trouvée automatiquement, sinon celle saisie à la main."""
+    jours = base.etat(f"domaine:{p['id']}")
+    if jours is None and p.get("echeance"):
+        return (date.fromisoformat(p["echeance"]) - date.today()).days
+    return jours
 
 
 def adresses(p):
@@ -139,6 +148,7 @@ def modifier(base, pid, f):
     if hote(f.site) != hote(ancien["site"]["url"]) and not base.un("SELECT admin FROM comptes WHERE id=?", ancien["proprietaire"]):
         base.ecrire("UPDATE plateformes SET preuve=0 WHERE id=?", pid)  # un autre domaine : à prouver de nouveau
     if hote(f.site) != hote(ancien["site"]["url"]):
+        base.ecrire("UPDATE plateformes SET echeance='' WHERE id=?", pid)
         poser_cf(base, pid, "")  # la clé lisait les visites de l'ancien domaine
     base.ecrire("UPDATE plateformes SET nom=?, site=?, attendu_site=?, api=?, attendu_api=? WHERE id=?",
                 f.nom, f.site, f.attendu_site, f.api, f.attendu_api, pid)

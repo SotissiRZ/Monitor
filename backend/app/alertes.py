@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from . import plateformes
+from . import plateformes, suivis
 from .config import ADRESSE_PUBLIQUE, SEUILS, env
 from .securite import bilan
 
@@ -76,6 +76,40 @@ def _disponibilite(base, maintenant):
             "Le serveur redémarre peut-être sans arrêt : signalez-le à votre hébergeur ou à votre développeur.") if chutes >= 3 else None
 
 
+def _pages(base):
+    """Pages importantes. Si le site entier est en panne ou n'est plus vérifiable, son alerte suffit."""
+    sites = {p["id"]: p for p in plateformes.lister(base)}
+    n = SEUILS["echecs_avant_alerte"]
+    for page in suivis.pages(base):
+        p, cible = sites[page["plateforme"]], suivis.cible(page)
+        derniers = base.lire("SELECT ts, ok, detail FROM mesures WHERE cible=? ORDER BY ts DESC LIMIT ?", cible, n)
+        if derniers and derniers[0]["ok"]:
+            if not derniers[0]["detail"]:  # arrêté par un anti-robots : on ne sait pas
+                yield f"panne:{cible}", None
+        elif len(derniers) == n and not any(d["ok"] for d in derniers):
+            accueil = base.lire("SELECT ok, detail FROM mesures WHERE cible=? AND ts>=? ORDER BY ts DESC LIMIT 1", f"{p['id']}:site", derniers[0]["ts"])
+            if accueil and accueil[0]["ok"] and not accueil[0]["detail"]:
+                yield f"panne:{cible}", anomalie(
+                    p, "haute", f"la page « {page['nom']} » ne marche plus", f"{derniers[0]['detail']} — {page['url']}",
+                    "Le reste du site répond. Ouvrez cette page pour confirmer, puis prévenez votre développeur.")
+
+
+def _taches(base, maintenant):
+    sites = {p["id"]: p for p in plateformes.lister(base)}
+    for t in suivis.taches(base):
+        etat = suivis.situation(t, maintenant)
+        if etat == "attente":
+            continue
+        ecoule = maintenant - t["dernier"]
+        depuis = f"il y a {duree(ecoule)}" if ecoule >= 60 else "à l'instant"
+        titre, detail = ((f"« {t['nom']} » a échoué", f"La tâche a signalé un échec {depuis}.") if etat == "echec"
+                         else (f"« {t['nom']} » ne donne plus signe de vie", f"Dernier signal reçu {depuis}."))
+        yield f"tache:{t['id']}", anomalie(
+            sites[t["plateforme"]], "haute", titre, detail,
+            "Vérifiez que cette tâche tourne toujours et relancez-la. Si c'est une sauvegarde, faites-en une à la main sans attendre.",
+        ) if etat != "ok" else None
+
+
 def _hygiene(base):
     for p in plateformes.lister(base):
         pid = p["id"]
@@ -87,12 +121,13 @@ def _hygiene(base):
                     f"Passé ce délai, vos visiteurs verront un message de danger — {p[genre]['url']}",
                     "Il devrait se renouveler tout seul : demandez à votre hébergeur pourquoi ce n'est pas le cas.",
                 ) if j <= SEUILS["certificat_jours"] else None
-        j = base.etat(f"domaine:{pid}")
+        j = plateformes.jours_domaine(base, p)
         if j is not None:
             yield f"domaine:{pid}", anomalie(
-                p, "critique" if j <= 7 else "moyenne", f"le nom de domaine expire dans {j} j",
+                p, "critique" if j <= 7 else "moyenne", f"le nom de domaine expire dans {j} j" if j >= 0 else "le nom de domaine a peut-être expiré",
                 f"Sans renouvellement, {urlsplit(p['site']['url']).hostname} ne marchera plus et pourra être racheté.",
-                "Renouvelez-le là où vous l'avez acheté et activez le renouvellement automatique.",
+                "Renouvelez-le là où vous l'avez acheté et activez le renouvellement automatique."
+                + (" Mettez ensuite la nouvelle date dans « Pages et tâches »." if base.etat(f"domaine:{pid}") is None else ""),
             ) if j <= SEUILS["domaine_jours"] else None
         for c in bilan(base, p)["controles"]:
             if c["id"] in ("certificat", "domaine") or c["ton"] == "inconnu":
@@ -202,6 +237,8 @@ def _railway(base, mem, maintenant):
 def evaluer(base, mem, maintenant=None):
     maintenant = maintenant or int(time.time())
     yield from _disponibilite(base, maintenant)
+    yield from _pages(base)
+    yield from _taches(base, maintenant)
     yield from _hygiene(base)
     yield from _railway(base, mem, maintenant)
     yield from _utilisateurs(base)

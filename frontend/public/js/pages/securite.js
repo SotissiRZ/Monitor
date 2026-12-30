@@ -51,10 +51,11 @@ let seulement = false;  // garde le filtre quand la page se rafraîchit
 function matrice(ps, modele) {
   const connus = FAMILLES.flatMap(f => f[2]), autres = modele.filter(m => !connus.includes(m.id)).map(m => m.id);
   const lire = (p, id) => p.securite.controles.find(c => c.id === id), pb = c => c && ORDRE.includes(c.ton);
+  const serre = ps.length > 4;  // beaucoup de sites : une icône par case, le texte au survol
   const case_ = (p, id) => {
     const c = lire(p, id);
     return el("td", { class: pb(c) ? `pb ${c.ton}` : null }, !c ? el("span", { class: "doux" }, "—")
-      : el("a", { href: `#/site/${p.id}/securite`, title: c.texte, class: `case ${c.ton}` }, pastille(c.ton), c.court));
+      : el("a", { href: `#/site/${p.id}/securite`, title: serre ? `${p.nom} : ${c.court}. ${c.texte}` : c.texte, "aria-label": serre ? `${p.nom}, ${c.nom} : ${c.court}` : null, class: `case ${c.ton}` }, pastille(c.ton), !serre && c.court));
   };
   const corps = () => [...FAMILLES, ["Autres", "reglages", autres]].flatMap(([nom, ico, ids]) => {
     const presents = ids.map(id => modele.find(m => m.id === id)).filter(Boolean), n = presents.reduce((a, m) => a + ps.filter(p => pb(lire(p, m.id))).length, 0);
@@ -63,9 +64,9 @@ function matrice(ps, modele) {
       el("span", {}, icone(ico), nom, el("small", {}, n ? `${n} à corriger` : "Tout est bon")))),
       vus.map(m => el("tr", {}, el("th", { scope: "row" }, m.nom), ps.map(p => case_(p, m.id)))))] : [];
   });
-  const tete = el("thead", {}, el("tr", {}, el("th", { scope: "col" }, "Point vérifié"), ps.map(p => el("th", { scope: "col" }, el("a", { class: "identite", href: `#/site/${p.id}/securite` },
+  const tete = el("thead", {}, el("tr", {}, el("th", { scope: "col" }, "Point vérifié"), ps.map(p => el("th", { scope: "col" }, el("a", { class: "identite", title: p.nom, href: `#/site/${p.id}/securite` },
     monogramme(p), el("span", {}, el("strong", {}, p.nom), el("span", { class: "doux" }, p.securite.note === null ? "en attente" : `${p.securite.note}/100`)))))));
-  const table = el("table", { class: "matrice" });
+  const table = el("table", { class: serre ? "matrice serree" : "matrice", style: serre ? { minWidth: `${190 + 78 * ps.length}px` } : {} });
   const boutons = [["Tous", false], ["À corriger", true]].map(([t, v]) => el("button", { onclick: () => { seulement = v; dessiner(); } }, t));
   function dessiner() {
     boutons.forEach((b, i) => b.setAttribute("aria-pressed", String(seulement === (i === 1))));
@@ -73,7 +74,7 @@ function matrice(ps, modele) {
     table.replaceChildren(tete, ...(lignes.length ? lignes : [el("tbody", {}, el("tr", {}, el("td", { colspan: ps.length + 1 }, vide("ok", "Rien à corriger"))))]));
   }
   dessiner();
-  return carte("Tous les points vérifiés", el("div", { class: "defile" }, table), "", segments("Points affichés", ...boutons));
+  return carte("Tous les points vérifiés", [el("div", { class: "defile" }, table), serre && el("p", { class: "legende-cases doux" }, [["ok", "Bon"], ["moyenne", "À améliorer"], ["critique", "Danger"], ["inconnu", "Pas encore connu"]].map(([t, nom]) => el("span", {}, pastille(t), nom)), el("span", {}, "Touchez une icône pour voir le détail."))], "", segments("Points affichés", ...boutons));
 }
 
 export function monter(z) {
@@ -96,7 +97,7 @@ export function monter(z) {
     const modele = ps.reduce((a, p) => p.securite.controles.length > a.length ? p.securite.controles : a, []);
     corps.replaceChildren(
       el("div", { class: "grille notes" }, ps.map(p => el("a", { class: "carte", href: `#/site/${p.id}/securite` }, anneau(p.securite.note, tonNote(p.securite.note)),
-        el("div", {}, el("strong", {}, p.nom), el("span", {}, appreciation(p.securite.note)), el("span", { class: "doux" }, aCorriger(p).length ? `${pluriel(aCorriger(p).length, "point")} à corriger` : "Rien à corriger"))))),
+        el("div", {}, el("strong", {}, p.nom), el("span", {}, appreciation(p.securite.note)), el("span", { class: "doux" }, p.securite.note === null ? "Première vérification en cours" : aCorriger(p).length ? `${pluriel(aCorriger(p).length, "point")} à corriger` : "Rien à corriger"))))),
       ...(groupes.size ? [carte("À corriger, par ordre d'importance", el("ul", { class: "controles" }, [...groupes.values()].map(({ c, sites }) => el("li", {}, badge(c.ton, GRAVITES[c.ton]),
         el("div", {}, el("strong", {}, c.nom), sites.length > 1 && sites.every(([, x]) => brut(x) === brut(c)) ? [el("span", { class: "doux" }, brut(c)), el("div", { class: "puces" }, sites.map(([p]) => puceSite(p)))]
           : el("ul", { class: "touches" }, sites.map(([p, x]) => el("li", {}, puceSite(p), el("span", { class: "doux" }, x.texte)))), el("p", { class: "correction" }, el("b", {}, "À faire "), c.corriger))))))] : []),

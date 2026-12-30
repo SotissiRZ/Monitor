@@ -40,6 +40,9 @@ Garder **une seule instance** du backend : deux enverraient les alertes en doubl
 | Signe de vie | healthchecks.io : période 1 min, délai de grâce 5 min, copier l'URL de ping |
 | Utilisateurs | Installer le connecteur sur chaque site : [connecteurs/django](connecteurs/django/README.md) |
 | Visiteurs, sans toucher au site | Onglet « Visiteurs » du site : connecter Cloudflare avec une clé en lecture seule. Les étapes s'adaptent si le domaine est géré ailleurs |
+| Pages importantes | Onglet « Pages et tâches » du site : un nom et une adresse (`/connexion` suffit), 10 au maximum |
+| Sauvegardes et tâches automatiques | Même onglet : ajouter la tâche, puis ouvrir son adresse secrète à chaque réussite (`… && curl -fsS -m 10 --retry 3 <adresse>`), ou `<adresse>/echec`. Demande un Monitor en ligne |
+| Date d'un domaine introuvable (`.bf`) | Même onglet |
 | Visiteurs, autre solution | Coller sur le site la ligne donnée par son onglet « Visiteurs ». Demande un Monitor en ligne, avec `ADRESSE_PUBLIQUE` |
 | En plus, si le site est chez Railway : ressources, erreurs et attaques | Dans chaque projet Railway : Settings > Tokens, environnement production. Le saisir dans « Modifier », sur la page du site |
 

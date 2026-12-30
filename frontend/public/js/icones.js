@@ -14,6 +14,7 @@ const TRACES = {
   sortie: "M14 4h5v16h-5M4 12h11M11 8l4 4-4 4",
   externe: "M14 5h5v5M19 5l-8 8M10 6H5v13h13v-5",
   crayon: "M4 20l1-4L16 5l3 3L8 19zM14 7l3 3",
+  croix: "M7 7l10 10M17 7L7 17",
   fleche: "M9 6l6 6-6 6",
   gauche: "M15 6l-6 6 6 6",
   retour: "M9 6L4 11l5 5M4 11h10a5 5 0 010 10h-3",
