@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS comptes(
   id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT UNIQUE, mdp TEXT, cree INTEGER, verifie INTEGER DEFAULT 0,
   admin INTEGER DEFAULT 0, alertes INTEGER DEFAULT 1, envoi TEXT DEFAULT '', prenom TEXT DEFAULT '', nom TEXT DEFAULT '',
   entreprise TEXT DEFAULT '', contact TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS photos(compte INTEGER PRIMARY KEY, version TEXT, image BLOB);
 CREATE TABLE IF NOT EXISTS sessions(empreinte TEXT PRIMARY KEY, compte INTEGER, expire INTEGER);
 CREATE TABLE IF NOT EXISTS liens(empreinte TEXT PRIMARY KEY, email TEXT, expire INTEGER);
 CREATE TABLE IF NOT EXISTS visites(jour TEXT, plateforme TEXT, empreinte TEXT, PRIMARY KEY(jour, plateforme, empreinte));

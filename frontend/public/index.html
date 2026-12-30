@@ -16,22 +16,33 @@
 
 <div id="app" hidden>
   <a class="evitement" href="#contenu">Aller au contenu</a>
-  <header id="mobile">
+  <header id="barre">
     <button id="ouvrir-menu" class="icone" aria-label="Ouvrir le menu" aria-expanded="false" aria-controls="menu"></button>
     <strong id="mobile-titre">Monitor</strong><span id="mobile-etat"></span>
+    <div id="notifs" class="deroulant">
+      <button id="ouvrir-notifs" class="icone" aria-expanded="false" aria-controls="notifs-menu"></button>
+      <div id="notifs-menu" class="volet" hidden></div>
+    </div>
+    <div id="compte" class="deroulant">
+      <button id="ouvrir-compte" aria-expanded="false" aria-controls="compte-menu"></button>
+      <div id="compte-menu" class="volet" hidden>
+        <p id="compte-qui"></p>
+        <a id="profil" href="#/profil"></a>
+        <a id="reglages" href="#/reglages"></a>
+        <button id="theme"></button>
+        <button id="sortir"></button>
+      </div>
+    </div>
   </header>
   <nav id="menu" aria-label="Menu principal">
     <div class="marque"><img src="/icone.svg" alt="" width="30" height="30"><strong>Monitor</strong></div>
     <div id="menu-pages"></div>
     <div class="menu-titre"><span>Mes sites</span><button id="ajouter" class="icone" aria-label="Ajouter un site" title="Ajouter un site"></button></div>
     <div id="menu-sites"></div>
-    <div class="menu-bas">
-      <p id="direct" role="status"></p>
-      <div class="groupe"><button id="theme"></button><button id="sortir"></button></div>
-    </div>
   </nav>
   <div id="voile" hidden></div>
   <main id="contenu" tabindex="-1"></main>
+  <footer id="pied" aria-label="Chiffres clés"><div id="chiffres"></div><p id="direct" role="status"></p></footer>
 </div>
 <dialog id="dialogue" aria-labelledby="d-titre">
   <form id="fiche">

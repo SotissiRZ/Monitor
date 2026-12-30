@@ -27,7 +27,7 @@ En option, pour chaque site : l'adresse de santé de son API, un texte qui doit 
 | Règle | Détail |
 |---|---|
 | Inscription | Lien reçu par e-mail, valable 2 heures et une seule fois. La réponse ne dit jamais si une adresse a déjà un compte |
-| Identité | Prénom et nom demandés à l'inscription, modifiables dans Réglages |
+| Identité | Prénom et nom demandés à l'inscription, modifiables dans « Mon profil » avec une photo facultative, visible par son seul propriétaire |
 | Mot de passe | Saisi deux fois, 10 caractères minimum, enregistré sous forme d'empreinte (scrypt). En changer ferme les autres sessions |
 | Cloisonnement | Un site, ses alertes et ses courbes ne sont visibles que de son propriétaire, responsable du service compris |
 | Alertes | Envoyées à l'adresse du compte, une fois confirmée. Désactivables |
@@ -61,7 +61,7 @@ En option, pour chaque site : l'adresse de santé de son API, un texte qui doit 
  healthchecks.io   <──signe de vie──      │
                                           ├──> sites et API, chaque minute
                                           ├──> API Railway, toutes les 5 minutes
-                                          └──> certificats, domaines, exposition, chaque heure
+                                          └──> certificats, domaines, exposition, toutes les 6 h
 ```
 
 - **`frontend/`** : interface web. Seul service public ; il transmet `/api` au backend.
@@ -85,10 +85,10 @@ En option, pour chaque site : l'adresse de santé de son API, un texte qui doit 
 | | Nombre de requêtes par type de réponse (2xx à 5xx) | 5 min | Jeton |
 | Ressources | Processeur, mémoire et disque par service | 5 min | Jeton |
 | | État et historique des déploiements | 5 min | Jeton |
-| Échéances | Certificats HTTPS et noms de domaine. Date saisie à la main si elle est introuvable (`.bf`) | 1 h / 24 h | Actif |
-| Sécurité | Fuites : fichiers sensibles, clés secrètes dans le code du site, mode DEBUG, pages techniques, code source, versions | 1 h | Actif |
-| | Accès : HTTPS obligatoire, chiffrement, en-têtes, cookies de connexion, accès depuis d'autres sites, administration, documentation de l'API | 1 h | Actif |
-| | Domaine : usurpation des e-mails (SPF, DMARC), pare-feu Cloudflare | 1 h | Actif |
+| Échéances | Certificats HTTPS et noms de domaine. Date saisie à la main si elle est introuvable (`.bf`) | 6 h / 24 h | Actif |
+| Sécurité | Fuites : fichiers sensibles, clés secrètes dans le code du site, mode DEBUG, pages techniques, code source, versions | 6 h | Actif |
+| | Accès : HTTPS obligatoire, chiffrement, en-têtes, cookies de connexion, accès depuis d'autres sites, administration, documentation de l'API | 6 h | Actif |
+| | Domaine : usurpation des e-mails (SPF, DMARC), pare-feu Cloudflare | 6 h | Actif |
 | | Version de Django encore maintenue, nombre de comptes administrateurs | 5 min | Connecteur |
 | | Échecs de connexion, recherche de failles, trafic massif | 5 min | Jeton |
 | Visiteurs | Visiteurs par jour (estimation), pages les plus vues | 5 min | Jeton |
@@ -136,6 +136,7 @@ Règles d'envoi :
 
 - **Un problème, un e-mail**, puis un message de rétablissement avec la durée. Plusieurs alertes simultanées sont regroupées.
 - **Rappel toutes les heures** pour une alerte critique, jusqu'à un clic sur « Je m'en occupe ».
+- **Contrôles de sécurité discrets** : une demande toutes les 2 secondes par site. En rafale, l'hébergeur les prend pour une attaque et bloque la surveillance.
 - **Second essai avant de compter un échec**, et contrôle de la connexion du moniteur, pour éviter les fausses alertes.
 - **Pas de faux rétablissement** : sans donnée récente, l'alerte reste ouverte.
 - **Aucun blocage automatique.** Le moniteur informe, la décision reste humaine.
@@ -150,10 +151,13 @@ Un menu, toujours visible à gauche (derrière un bouton sur téléphone), mène
 | **Incidents** | Alertes en cours avec l'action à mener, historique sur 30 jours, filtres par type et par site |
 | **Utilisateurs et trafic** | Comptes, inscriptions, connexions, visiteurs et requêtes, au total et par site |
 | **Sécurité** | Note sur 100 par site, corrections à faire par ordre d'importance, tableau de tous les contrôles |
+| **Compte** (rond en haut à droite) | Mon profil, Réglages, thème, quitter |
 | **Réglages** | Connexions à brancher, test des alertes, sites surveillés, seuils |
 | **Page d'un site** | Disponibilité sur 30 jours, puis quatre onglets : performances, utilisateurs et trafic, sécurité, incidents |
 
-Une pastille rouge dans le menu signale les incidents ouverts et les réglages indispensables manquants.
+Une barre fine en bas de chaque page rappelle les chiffres clés : sites surveillés, en ligne, problèmes, disponibilité sur 24 h, vitesse moyenne et heure de la dernière vérification.
+
+Une pastille rouge signale les incidents ouverts dans le menu, et la cloche, en haut à droite, liste les problèmes et les réglages indispensables manquants. Son chiffre ne compte que les nouveautés et s'efface à l'ouverture.
 
 ### Rapport
 
@@ -176,7 +180,7 @@ Graphiques : temps de réponse du site et de l'API ; avec le jeton Railway, traf
 - **Statistiques** : disponibilité, minimum, moyenne, 95e centile et maximum de la période affichée.
 - **Export CSV** de la période, lisible par Excel.
 
-L'écran s'adapte au téléphone. Le thème clair ou sombre suit l'appareil et se change dans le menu. Une couleur est toujours accompagnée d'un symbole et d'un texte.
+L'écran s'adapte au téléphone. Le thème clair ou sombre suit l'appareil et se change dans le menu du compte. Une couleur est toujours accompagnée d'un symbole et d'un texte.
 
 ## 7. Sécurité et vie privée
 

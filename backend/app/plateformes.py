@@ -177,7 +177,7 @@ def supprimer(base, pid):
     for genre in ("site", "api"):
         base.ecrire("DELETE FROM mesures WHERE cible=?", f"{pid}:{genre}")
         base.ecrire("DELETE FROM etats WHERE cle IN (?,?)", f"certificat:{pid}:{genre}", f"reference:{pid}:{genre}")
-    for cle in ("domaine", "controles", "railway", "source", "journaux", "stats", "source_stats", "admins", "mesure", "cloudflare", "source_cf"):
+    for cle in ("evites", "domaine", "controles", "railway", "source", "journaux", "stats", "source_stats", "admins", "mesure", "cloudflare", "source_cf"):
         base.ecrire("DELETE FROM etats WHERE cle=?", f"{cle}:{pid}")
     for table in ("series", "alertes", "visites", "pages", "provenances"):
         base.ecrire(f"DELETE FROM {table} WHERE plateforme=?", pid)

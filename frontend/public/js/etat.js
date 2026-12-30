@@ -15,6 +15,13 @@ export function situation(p) {
   return cible(p, "site").dernier ? ["ok", "En ligne"] : ["inconnu", "En attente"];
 }
 
+const moyenne = v => v.length ? v.reduce((a, b) => a + b, 0) / v.length : null;
+export function chiffres() {
+  const ps = etat.donnees.plateformes, sites = ps.map(p => cible(p, "site"));
+  return { sites: ps.length, enLigne: ps.filter(p => p.cibles.every(c => c.dernier?.ok)).length, dispo: moyenne(sites.map(c => c.h24.pct).filter(v => v !== null)),
+    vitesse: moyenne(sites.filter(c => c.dernier?.ok).map(c => c.dernier.ms)), problemes: reelles().length };
+}
+
 export function verdict() {
   const d = etat.donnees, pb = reelles();
   if (Date.now() / 1000 - d.dernier_cycle > 300) return ["critique", "La surveillance est bloquée", d.compte.admin ? "Aucune vérification depuis plus de 5 minutes : redémarrez le service." : "Les informations affichées peuvent dater. Nous y travaillons."];

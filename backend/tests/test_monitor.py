@@ -4,6 +4,7 @@ import os
 import re
 import sqlite3
 import time
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime, timedelta
 
@@ -34,6 +35,7 @@ def base():
 @pytest.fixture(autouse=True)
 def sans_limite():
     comptes._essais.clear()
+    securite.PAUSE = 0
 
 
 def client(email="admin@test.fr", mdp="mot-de-passe-de-test"):
@@ -351,6 +353,54 @@ def audit(monkeypatch, repondre, preuve=True, api="https://api.ex.test/sante"):
     monkeypatch.setattr(securite, "_accepte_ancien_tls", lambda hote: hote.startswith("api."))
     p = {"site": {"url": "https://www.ex.test/"}, "api": {"url": api}, "preuve": preuve}
     return {c["id"]: c for c in asyncio.run(securite.auditer(p))}
+
+
+def test_audit_discret(monkeypatch):
+    """Ni rafale, ni page demandée plusieurs fois : sinon l'hébergeur bloque la surveillance."""
+    monkeypatch.setattr(securite, "PAUSE", .01)
+    recues = []
+
+    def repondre(q):
+        recues.append((q.url.host, time.monotonic(), str(q.url)))
+        return httpx.Response(200, json={"Status": 3}) if q.url.host == "dns.google" else httpx.Response(404)
+    audit(monkeypatch, repondre)
+    site = [t for h, t, _ in recues if h == "www.ex.test"]
+    assert len(site) > 20 and site[-1] - site[0] >= .01 * (len(site) - 1) * .9
+    assert max(Counter(u for *_, u in recues if "/admin/login/" in u).values()) == 1
+
+
+def test_audit_cesse_des_que_l_hebergeur_bloque(monkeypatch):
+    recues = []
+
+    def repondre(q):
+        if q.url.host == "dns.google":
+            return httpx.Response(200, json={"Status": 3})
+        recues.append(q.url.path)
+        return httpx.Response(403, headers={"x-vercel-mitigated": "challenge"}) if ".env" in q.url.path else httpx.Response(200, text="ok")
+    evites = set()
+    p = {"site": {"url": "https://www.ex.test/"}, "api": None, "preuve": 1}
+    monkeypatch.setattr(securite, "client", lambda **k: httpx.AsyncClient(transport=httpx.MockTransport(repondre), **k))
+    monkeypatch.setattr(securite, "_accepte_ancien_tls", lambda h: False)
+    asyncio.run(securite.auditer(p, evites))
+    assert evites == {"www.ex.test"} and sum(".env" in c for c in recues) == 1
+    recues.clear()
+    r = {c["id"]: c["ton"] for c in asyncio.run(securite.auditer(p, evites))}
+    assert set(recues) == {"/"}                                       # plus que la page que voit un visiteur
+    assert r["fichiers"] == "inconnu" and r["entetes"] == "moyenne" and r["cookies"] == "ok"
+
+
+def test_redemarrage_sans_nouvel_audit(monkeypatch):
+    faits = []
+
+    async def noter(p):
+        faits.append(p["id"])
+        main.base.poser(f"controles:{p['id']}", [])
+    monkeypatch.setattr(main, "hygiene", noter)
+    client()
+    asyncio.run(main.cycle_hygiene())
+    n = len(faits)
+    asyncio.run(main.cycle_hygiene())
+    assert n and len(faits) == n
 
 
 def test_audit_site_mal_protege(monkeypatch):
@@ -956,3 +1006,25 @@ def test_prospect_jamais_fouille_sans_accord(sans_reseau):
     assert u.get("/api/etat").json()["compte"]["entreprise"] == "Tri Web"
     assert u.get(f"/api/plateformes/{pid}/rapport").status_code == 404
     c.delete(f"/api/plateformes/{pid}")
+
+
+def test_photo_de_profil(sans_reseau):
+    a, b = client("photo-a@test.fr", "cinq-girafes-bleues"), client("photo-b@test.fr", "cinq-girafes-bleues")
+    image = b"\xff\xd8\xff" + b"x" * 500
+    version = lambda c: c.get("/api/etat").json()["compte"]["photo"]  # noqa: E731
+    assert version(a) is None
+    assert a.get("/api/compte/photo").status_code == 404
+    assert a.put("/api/compte/photo", content=image).status_code == 200
+    r = a.get("/api/compte/photo")
+    assert r.content == image and r.headers["content-type"] == "image/jpeg" and r.headers["x-content-type-options"] == "nosniff"
+    assert b.get("/api/compte/photo").status_code == 404              # chacun ne voit que la sienne
+    premiere = version(a)
+    a.put("/api/compte/photo", content=image)
+    assert version(a) != premiere                                     # nouvelle adresse, donc pas d'ancienne photo gardée
+    assert a.put("/api/compte/photo", content=b"<svg onload=alert(1)>").status_code == 415
+    assert a.put("/api/compte/photo", content=image + b"x" * main.PHOTO_MAX).status_code == 413
+    assert a.delete("/api/compte/photo").status_code == 200 and version(a) is None
+    a.put("/api/compte/photo", content=image)
+    a.post("/api/compte/supprimer", json={"mot_de_passe": "cinq-girafes-bleues"})
+    assert main.base.un("SELECT COUNT(*) FROM photos") == 0
+    assert a.get("/api/compte/photo").status_code == 401

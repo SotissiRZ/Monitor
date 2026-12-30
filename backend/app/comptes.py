@@ -148,6 +148,7 @@ def supprimer(base, cid):
     email = base.un("SELECT email FROM comptes WHERE id=?", cid)
     base.ecrire("DELETE FROM liens WHERE email=?", email)
     base.ecrire("DELETE FROM sessions WHERE compte=?", cid)
+    base.ecrire("DELETE FROM photos WHERE compte=?", cid)
     base.ecrire("DELETE FROM comptes WHERE id=?", cid)
 
 

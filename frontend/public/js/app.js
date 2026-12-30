@@ -1,9 +1,9 @@
 // Démarrage, connexion, menu et navigation. Chaque page expose monter(zone, ...paramètres), qui rend sa fonction de mise à jour.
 import { api, envoyer } from "./api.js";
-import { annoncer, badge } from "./composants.js";
+import { annoncer, avatar, badge } from "./composants.js";
 import { fermerCourbes } from "./courbes.js";
-import { $, el, ms } from "./dom.js";
-import { administration, cible, courriels, etat, reelles, situation, verdict } from "./etat.js";
+import { $, duree, el, ms, pastille, pct } from "./dom.js";
+import { GRAVITES, administration, chiffres, cible, courriels, etat, reelles, situation, verdict } from "./etat.js";
 import { brancherFiche, ouvrirFiche } from "./fiche.js";
 import { icone } from "./icones.js";
 import { afficherAccueil, jetonLien } from "./pages/accueil.js";
@@ -11,12 +11,13 @@ import { monter as apercu } from "./pages/apercu.js";
 import { bienvenue } from "./pages/bienvenue.js";
 import { monter as audience } from "./pages/audience.js";
 import { monter as incidents } from "./pages/incidents.js";
+import { monter as profil } from "./pages/profil.js";
 import { monter as rapport } from "./pages/rapport.js";
 import { monter as reglages } from "./pages/reglages.js";
 import { monter as securite } from "./pages/securite.js";
 import { monter as site } from "./pages/site.js";
 
-const PAGES = { "": ["Vue d'ensemble", "apercu", apercu], audience: ["Visiteurs", "audience", audience], incidents: ["Incidents", "incidents", incidents], securite: ["Sécurité", "securite", securite], reglages: ["Réglages", "reglages", reglages] };
+const PAGES = { "": ["Vue d'ensemble", "apercu", apercu], audience: ["Visiteurs", "audience", audience], incidents: ["Incidents", "incidents", incidents], securite: ["Sécurité", "securite", securite], reglages: ["Réglages", "reglages", reglages], profil: ["Mon profil", "", profil] };
 let maj = null, coupure = "";
 
 const route = () => location.hash.replace(/^#\/?/, "").split("/").map(decodeURIComponent);
@@ -27,20 +28,64 @@ function menu(ouvert) {
   $("ouvrir-menu").setAttribute("aria-expanded", String(ouvert));
 }
 
+// Volets de la barre du haut : un seul ouvert à la fois, aucun si `nom` est vide.
+const VOLETS = ["notifs", "compte"];
+function volet(nom) {
+  for (const v of VOLETS) {
+    $(`${v}-menu`).hidden = v !== nom;
+    $(`ouvrir-${v}`).setAttribute("aria-expanded", String(v === nom));
+  }
+}
+
+// Cloche : les problèmes des sites, puis les réglages indispensables qui manquent.
+// Le chiffre ne compte que le nouveau : ouvrir la liste marque tout comme vu, sur cet appareil. Un problème qui s'aggrave redevient nouveau.
+function rendreCloche() {
+  const lignes = [
+    ...reelles().map(a => [a.gravite, a.titre, `${GRAVITES[a.gravite]} · depuis ${duree(etat.donnees.maintenant - a.debut)}`, "#/incidents", `${a.id}:${a.gravite}`]),
+    ...[{ nom: "Alertes par e-mail", ...courriels() }, ...administration().slice(1)].filter(b => b.ton === "critique").map(b => ["moyenne", b.nom, b.texte, "#/reglages", b.nom])];
+  const cles = lignes.map(l => l[4]), connues = JSON.parse(localStorage.getItem("vues") || "[]");
+  const vues = $("notifs-menu").hidden ? connues.filter(c => cles.includes(c)) : cles, neuves = cles.length - vues.length;
+  localStorage.setItem("vues", JSON.stringify(vues));
+  $("ouvrir-notifs").setAttribute("aria-label", neuves ? `Notifications : ${neuves} à voir` : "Notifications");
+  $("ouvrir-notifs").replaceChildren(...[icone("cloche"), neuves > 0 && el("span", { class: "compteur" }, neuves > 9 ? "9+" : String(neuves))].filter(Boolean));
+  $("notifs-menu").replaceChildren(el("p", {}, el("strong", {}, "Notifications")), ...(lignes.length
+    ? lignes.map(([ton, titre, texte, href]) => el("a", { href }, pastille(ton), el("span", {}, el("strong", {}, titre), el("small", {}, texte))))
+    : [el("p", { class: "rien" }, pastille("ok"), "Rien à signaler.")]));
+}
+
 function rendreMenu() {
-  const [page, pid] = route(), pb = reelles().length, aFaire = [courriels(), ...administration().slice(1)].filter(b => b.ton === "critique").length;
+  const [page, pid] = route(), pb = reelles().length;
   const lien = (cle, compteur) => el("a", { href: `#/${cle}`, "aria-current": page === cle ? "page" : null }, icone(PAGES[cle][1]), el("span", {}, PAGES[cle][0]),
     compteur > 0 && el("span", { class: "compteur", title: "À traiter" }, String(compteur)));
-  $("menu-pages").replaceChildren(...[lien(""), lien("audience"), lien("incidents", pb), lien("securite"), lien("reglages", aFaire)].filter(Boolean));
+  $("menu-pages").replaceChildren(...[lien(""), lien("audience"), lien("incidents", pb), lien("securite")].filter(Boolean));
   $("menu-sites").replaceChildren(...etat.donnees.plateformes.map(p => {
     const [ton, texte] = situation(p), s = cible(p, "site").dernier;
     return el("a", { href: `#/site/${p.id}`, "aria-current": ["site", "rapport"].includes(page) && pid === p.id ? "page" : null },
       el("i", { class: `voyant ${ton}`, role: "img", "aria-label": texte, title: texte }), el("span", {}, p.nom), el("span", { class: "doux" }, s?.ok ? ms(s.ms) : ""));
   }));
+  const { prenom, nom, email } = etat.donnees.compte;
+  rendreCloche();
+  $("ouvrir-compte").replaceChildren(avatar(etat.donnees.compte));
+  $("compte-qui").replaceChildren(avatar(etat.donnees.compte, "moyen"), el("span", {}, el("strong", {}, nom ? `${prenom} ${nom}` : email), nom && el("small", {}, email)));
+  for (const [cle, nomPage, ico] of [["profil", "Mon profil", "personne"], ["reglages", "Réglages", "reglages"]]) {
+    $(cle).setAttribute("aria-current", page === cle ? "page" : "false");
+    $(cle).replaceChildren(icone(ico), el("span", {}, nomPage));
+  }
   $("mobile-titre").textContent = ["site", "rapport"].includes(page) ? etat.donnees.plateformes.find(p => p.id === pid)?.nom || "Monitor" : (PAGES[page] || PAGES[""])[0];
+  rendrePied();
   const [ton, titre] = verdict();
   $("mobile-etat").replaceChildren(badge(ton, titre));
   if (page !== "rapport") document.title = `${pb ? `(${pb}) ` : ""}Monitor`;
+}
+
+// Bas de page : les mêmes chiffres que la vue d'ensemble, visibles partout. Sur téléphone, seuls les trois premiers restent.
+function rendrePied() {
+  const { sites: n, enLigne, problemes, dispo, vitesse } = chiffres();
+  const chiffre = (valeur, texte, ton, href) => el(href ? "a" : "span", { href: href || null }, ton && el("i", { class: `voyant ${ton}` }), el("b", {}, valeur), ` ${texte}`);
+  $("chiffres").replaceChildren(chiffre(String(n), n > 1 ? "sites surveillés" : "site surveillé"), ...(n ? [
+    chiffre(`${enLigne}/${n}`, "en ligne", enLigne === n ? "ok" : "critique"),
+    chiffre(String(problemes), problemes > 1 ? "problèmes" : "problème", problemes ? reelles()[0].gravite : "ok", "#/incidents"),
+    chiffre(pct(dispo), "du temps en ligne sur 24 h"), chiffre(ms(vitesse), "de vitesse moyenne")] : []));
 }
 
 function rendreDirect() {
@@ -56,10 +101,10 @@ function naviguer() {
   if (["site", "rapport"].includes(route()[0]) && !etat.donnees.plateformes.some(p => p.id === route()[1])) history.replaceState(null, "", "#/");
   const [page, ...reste] = route();
   fermerCourbes();
-  menu(false);
+  menu(false); volet();
   const zone = el("div", { class: "page" });
   $("contenu").replaceChildren(zone);
-  maj = !etat.donnees.plateformes.length && page !== "reglages" ? bienvenue(zone) : page === "site" ? site(zone, ...reste) : page === "rapport" ? rapport(zone, ...reste) : (PAGES[page] || PAGES[""])[2](zone);
+  maj = !etat.donnees.plateformes.length && !["reglages", "profil"].includes(page) ? bienvenue(zone) : page === "site" ? site(zone, ...reste) : page === "rapport" ? rapport(zone, ...reste) : (PAGES[page] || PAGES[""])[2](zone);
   maj(true);
   rendreMenu();
 }
@@ -93,7 +138,7 @@ function theme(change) {
     dispatchEvent(new Event("theme"));
   }
   const sombre = racine.dataset.theme === "sombre";
-  $("theme").replaceChildren(icone(sombre ? "soleil" : "lune"), sombre ? "Clair" : "Sombre");
+  $("theme").replaceChildren(icone(sombre ? "soleil" : "lune"), sombre ? "Thème clair" : "Thème sombre");
 }
 
 addEventListener("deconnecte", () => {
@@ -111,7 +156,12 @@ $("ouvrir-menu").append(icone("menu"));
 $("ouvrir-menu").addEventListener("click", () => menu(!document.body.classList.contains("menu-ouvert")));
 $("voile").addEventListener("click", () => menu(false));
 $("menu").addEventListener("click", ev => { if (ev.target.closest("a")) menu(false); });
-addEventListener("keydown", ev => { if (ev.key === "Escape") menu(false); });
+addEventListener("keydown", ev => { if (ev.key !== "Escape") return; menu(false); const v = VOLETS.find(n => !$(`${n}-menu`).hidden); if (v) { volet(); $(`ouvrir-${v}`).focus(); } });
+for (const v of VOLETS) {
+  $(`ouvrir-${v}`).addEventListener("click", () => { volet($(`${v}-menu`).hidden && v); rendreCloche(); });
+  $(`${v}-menu`).addEventListener("click", ev => { if (ev.target.closest("a")) volet(); });
+}
+document.addEventListener("pointerdown", ev => { if (!ev.target.closest(".deroulant")) volet(); });
 addEventListener("hashchange", () => {
   if (location.hash === "#contenu") return;
   if (jetonLien()) { afficherAccueil(charger); return; }

@@ -172,3 +172,8 @@ export function annoncer(texte, ton = "ok") {
   z.className = ton; z.replaceChildren(pastille(ton), texte); z.hidden = false;
   clearTimeout(minuterie); minuterie = setTimeout(() => { z.hidden = true; }, 6000);
 }
+
+// Rond du compte : la photo, sinon les initiales.
+export const avatar = ({ prenom, nom, email, photo }, classe = "") => photo
+  ? el("img", { class: `avatar ${classe}`, src: `/api/compte/photo?v=${photo}`, alt: "" })
+  : el("i", { class: `avatar ${classe}` }, (prenom && nom ? prenom[0] + nom[0] : email[0]).toUpperCase());

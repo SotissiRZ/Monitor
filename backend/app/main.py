@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import secrets
 import sqlite3
 import time
 from contextlib import asynccontextmanager
@@ -55,7 +56,10 @@ async def hygiene(p):
     for genre in ("site", "api"):
         if p[genre]:
             base.poser(f"certificat:{p['id']}:{genre}", await sondes.jours_certificat(p[genre]["url"]))
-    base.poser(f"controles:{p['id']}", securite.completer(await securite.auditer(p), base.etat(f"controles:{p['id']}")))
+    evites = set(base.etat(f"evites:{p['id']}", []))  # hébergeurs qui bloquent Monitor dès qu'il cherche des failles
+    controles = await securite.auditer(p, evites)
+    base.poser(f"evites:{p['id']}", sorted(evites))
+    base.poser(f"controles:{p['id']}", securite.completer(controles, base.etat(f"controles:{p['id']}")))
     age = base.un("SELECT ts FROM etats WHERE cle=?", f"domaine:{p['id']}") or 0
     if time.time() - age > 86000:
         jours = await sondes.jours_domaine(urlsplit(p["site"]["url"]).hostname)
@@ -64,11 +68,18 @@ async def hygiene(p):
 
 
 async def cycle_hygiene():
-    for p in plateformes.lister(base):
-        try:
-            await hygiene(p)
-        except Exception as e:  # le site d'une personne ne doit pas bloquer ceux des autres
-            print(f"[audit] {p['id']} : {type(e).__name__}", flush=True)
+    """Contrôle les sites qui ne l'ont pas été depuis 6 h. Un redémarrage ne relance donc pas tout."""
+    ensemble = asyncio.Semaphore(4)
+
+    async def un(p):
+        async with ensemble:
+            try:
+                await hygiene(p)
+            except Exception as e:  # le site d'une personne ne doit pas bloquer ceux des autres
+                print(f"[audit] {p['id']} : {type(e).__name__}", flush=True)
+    limite = time.time() - 6 * 3600
+    await asyncio.gather(*(un(p) for p in plateformes.lister(base)
+                           if (base.un("SELECT ts FROM etats WHERE cle=?", f"controles:{p['id']}") or 0) < limite))
     base.purger()
 
 
@@ -166,7 +177,7 @@ async def boucle(periode, *taches):
 @asynccontextmanager
 async def vie(_):
     taches = [asyncio.create_task(boucle(60, cycle_sondes, cycle_alertes, signe_de_vie)),
-              asyncio.create_task(boucle(3600, cycle_hygiene)),
+              asyncio.create_task(boucle(900, cycle_hygiene)),
               asyncio.create_task(boucle(railway.PERIODE, cycle_railway)),
               asyncio.create_task(boucle(railway.PERIODE, cycle_stats)),
               asyncio.create_task(boucle(900, cycle_cloudflare))]
@@ -212,7 +223,7 @@ def ip(request):
 async def entetes(request, suivant):
     r = await suivant(request)
     r.headers["X-Content-Type-Options"] = "nosniff"
-    r.headers["Cache-Control"] = "no-store"
+    r.headers.setdefault("Cache-Control", "no-store")
     return r
 
 
@@ -384,6 +395,39 @@ def regler_compte(saisie: Reglages, compte: Compte):
     return {"ok": True}
 
 
+PHOTO_MAX = 200_000  # le navigateur envoie un carré de 256 px, soit 10 à 40 Ko
+
+
+@app.put("/api/compte/photo")
+async def changer_photo(request: Request, compte: Compte):
+    """Image JPEG brute, déjà recadrée par le navigateur. Rendue à son seul propriétaire, toujours comme JPEG."""
+    limiter(f"photo:{compte['id']}", 30, 900)
+    image = b""
+    async for morceau in request.stream():
+        image += morceau
+        if len(image) > PHOTO_MAX:
+            raise HTTPException(413, "Cette photo est trop lourde.")
+    if not image.startswith(b"\xff\xd8\xff"):
+        raise HTTPException(415, "Ce fichier n'est pas une photo utilisable.")
+    base.ecrire("INSERT OR REPLACE INTO photos VALUES(?,?,?)", compte["id"], secrets.token_hex(8), image)
+    return {"ok": True}
+
+
+@app.get("/api/compte/photo")
+def lire_photo(compte: Compte):
+    image = base.un("SELECT image FROM photos WHERE compte=?", compte["id"])
+    if not image:
+        raise HTTPException(404)
+    # L'adresse contient la version : une nouvelle photo a une nouvelle adresse.
+    return Response(image, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=2592000, immutable"})
+
+
+@app.delete("/api/compte/photo")
+def retirer_photo(compte: Compte):
+    base.ecrire("DELETE FROM photos WHERE compte=?", compte["id"])
+    return {"ok": True}
+
+
 @app.post("/api/compte/mot-de-passe")
 def changer_mot_de_passe(saisie: ChangementMotDePasse, compte: Compte):
     reconfirmer(compte, saisie.actuel)
@@ -530,7 +574,9 @@ def etat(compte: Compte):
                              t - 30 * 86400, compte["id"]),
         "adresse_publique": config.ADRESSE_PUBLIQUE if config.ADRESSE_PUBLIQUE.startswith("https://") else None,
         "seuils": config.SEUILS, "email": alertes.email_configure(), "sites_max": sites_max(compte),
-        "compte": {**{c: compte[c] for c in ("email", "envoi", "prenom", "nom", "entreprise", "contact")}, **{c: bool(compte[c]) for c in ("admin", "verifie", "alertes")}},
+        "compte": {**{c: compte[c] for c in ("email", "envoi", "prenom", "nom", "entreprise", "contact")},
+                   "photo": base.un("SELECT version FROM photos WHERE compte=?", compte["id"]),
+                   **{c: bool(compte[c]) for c in ("admin", "verifie", "alertes")}},
         "service": {"signe_de_vie": bool(config.env("SIGNE_DE_VIE_URL")), "adresse": config.ADRESSE_PUBLIQUE,
                     "stockage": bool(config.VOLUME) or not config.SUR_RAILWAY,
                     "comptes": base.un("SELECT COUNT(*) FROM comptes"), "sites": base.un("SELECT COUNT(*) FROM plateformes")} if compte["admin"] else None,

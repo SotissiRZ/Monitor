@@ -79,7 +79,7 @@ function matrice(ps, modele) {
 
 export function monter(z) {
   const chiffres = el("div", { class: "indicateurs" }), corps = el("div", {});
-  z.replaceChildren(entete("Sécurité", "Vos sites sont-ils bien protégés ? Vérifié toutes les heures."), chiffres, corps);
+  z.replaceChildren(entete("Sécurité", "Vos sites sont-ils bien protégés ? Vérifié plusieurs fois par jour."), chiffres, corps);
   return function maj() {
     const ps = etat.donnees.plateformes, tous = ps.flatMap(p => p.securite.controles), n = (...tons) => tous.filter(c => tons.includes(c.ton)).length;
     const notes = ps.map(p => p.securite.note).filter(v => v !== null), moyenne = notes.length ? Math.round(notes.reduce((a, b) => a + b, 0) / notes.length) : null;

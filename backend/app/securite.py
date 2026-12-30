@@ -15,8 +15,7 @@ import httpx
 
 from .config import SEUILS
 from .plateformes import code_preuve, hote, jours_domaine
-from .reseau import client, connecter
-from .reseau import lire as _lire
+from .reseau import client, connecter, lire
 from .sondes import filtre
 
 FICHIERS = {
@@ -40,12 +39,44 @@ SECRETS = {
     "clé OpenAI": rb"\bsk-proj-[\w-]{40,}", "clé privée": rb"-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----(?:\\n|\s)+[A-Za-z0-9+/]{40}",
 }
 SECRETS = {nom: re.compile(m) for nom, m in SECRETS.items()}
+PAUSE = 2  # secondes entre deux demandes à un même site
 ORIGINE = "https://controle-monitor.example"
 POIDS = {"critique": 40, "haute": 15, "moyenne": 5}
 
 
 def resultat(ton, court, texte, corriger="", technique=""):
     return {"ton": ton, "court": court, "texte": texte, "corriger": corriger, "technique": technique}
+
+
+async def _lire(c, url, taille=65536, **kw):
+    """Une page demandée par plusieurs contrôles n'est lue qu'une fois par audit."""
+    memo = c.__dict__.setdefault("lues", {})
+    cle = (url, taille, repr(kw))
+    if cle not in memo:
+        memo[cle] = asyncio.ensure_future(lire(c, url, taille, **kw))
+    return await asyncio.shield(memo[cle])
+
+
+async def _fouiller(c, url, taille=65536):
+    """Demande une adresse qu'aucun visiteur n'ouvre. Jamais chez un hébergeur qui a déjà réagi à ces recherches."""
+    if urlsplit(url).hostname in c.evites:
+        raise ValueError("recherche refusée par l'hébergeur")
+    return await _lire(c, url, taille)
+
+
+def _espacer():
+    """Une demande à la fois par site. En rafale, un audit ressemble à une attaque : Vercel bloque alors
+    Monitor dix minutes, et la surveillance avec."""
+    verrous, prochaine = {}, {}
+
+    async def attendre(q):
+        h = q.url.host
+        if h == "dns.google":
+            return
+        async with verrous.setdefault(h, asyncio.Lock()):
+            await asyncio.sleep(max(0, prochaine.get(h, 0) - time.monotonic()))
+            prochaine[h] = time.monotonic() + PAUSE
+    return attendre
 
 
 def racines(p):
@@ -55,7 +86,7 @@ def racines(p):
 
 async def _trouver(c, p, motifs):
     async def un(url, motif):
-        r, corps = await _lire(c, url)
+        r, corps = await _fouiller(c, url)
         return url if r.status_code == 200 and motif.search(corps) else None
     trouves = await asyncio.gather(*(un(racine + chemin, m) for racine in racines(p) for chemin, m in motifs.items()))
     return [u for u in trouves if u]
@@ -93,7 +124,7 @@ async def code_source(c, p):
     _, adresses = await _scripts(c, p)
     if not adresses:
         return resultat("ok", "Protégé", "Rien à contrôler sur ce site.")
-    r = await asyncio.gather(*(_lire(c, a.split("?")[0] + ".map", 4096) for a in adresses[:6]))
+    r = await asyncio.gather(*(_fouiller(c, a.split("?")[0] + ".map", 4096) for a in adresses[:6]))
     t = [a for a, (rep, corps) in zip(adresses, r, strict=False) if rep.status_code == 200 and b'"version"' in corps]
     return resultat("moyenne", "Lisible", "Le code d'origine de votre site peut être téléchargé, ce qui aide à le copier ou à chercher ses failles.",
                     "Demandez à ne plus publier les fichiers « source map ».", f"{t[0]}.map (Next.js : productionBrowserSourceMaps)") if t \
@@ -101,7 +132,7 @@ async def code_source(c, p):
 
 
 async def debug(c, p):
-    pages = await asyncio.gather(*(_lire(c, r + "/monitor-page-inexistante") for r in racines(p)))
+    pages = await asyncio.gather(*(_fouiller(c, r + "/monitor-page-inexistante") for r in racines(p)))
     return resultat("critique", "Trop bavards", "Les pages d'erreur de votre site révèlent sa configuration interne.",
                     "Faites désactiver le mode de mise au point (« debug ») sur le site en ligne.", "Django : DEBUG=False") \
         if any(b"DEBUG = True" in corps for _, corps in pages) else resultat("ok", "Discrets", "Les pages d'erreur ne révèlent rien.")
@@ -128,7 +159,7 @@ async def versions(c, p):
 
 async def administration(c, p):
     async def un(racine):
-        r, corps = await _lire(c, racine + "/admin/login/")
+        r, corps = await _fouiller(c, racine + "/admin/login/")
         return racine + "/admin/" if r.status_code == 200 and b"csrfmiddlewaretoken" in corps else None
     t = [u for u in await asyncio.gather(*map(un, racines(p))) if u]
     return resultat("moyenne", "Facile à trouver", "La page de connexion des administrateurs est à l'adresse habituelle, la première essayée par les robots.",
@@ -210,7 +241,7 @@ async def entetes(c, p):
 
 
 async def cookies(c, p):
-    adresses = [p[g]["url"] for g in ("site", "api") if p.get(g)] + [r + "/admin/login/" for r in racines(p)]
+    adresses = [p[g]["url"] for g in ("site", "api") if p.get(g)] + [r + "/admin/login/" for r in racines(p) if urlsplit(r).hostname not in c.evites]
     pb, n = [], 0
     for r, _ in await asyncio.gather(*(_lire(c, a) for a in adresses)):
         for brut in r.headers.get_list("set-cookie"):
@@ -271,23 +302,37 @@ CONTROLES = (
 POUR_TOUS = {"https", "entetes", "courriel", "parefeu", "versions"}
 
 
-async def _refuser_filtre(r):
-    if filtre(r):  # sinon on noterait la page anti-robots à la place du site
-        raise ValueError("page anti-robots")
+def _surveiller_filtre(evites):
+    """Au premier refus, l'audit cesse toute demande à ce site : insister prolongerait le blocage de la surveillance."""
+    bloques = set()
+
+    async def avant(q):
+        if q.url.host in bloques:
+            raise ValueError("site bloqué pendant cet audit")
+
+    async def apres(r):
+        if filtre(r):  # sinon on noterait la page anti-robots à la place du site
+            bloques.add(r.url.host)
+            evites.add(r.url.host)
+            raise ValueError("page anti-robots")
+    return avant, apres
 
 
-async def auditer(p):
+async def auditer(p, evites=None):
+    """`evites` : hôtes chez qui ne plus chercher de failles. Complété ici, à conserver d'un audit à l'autre."""
+    evites = set() if evites is None else evites
     if p.get("api") and not _meme_domaine(p):  # la preuve porte sur le domaine du site, pas sur celui d'un tiers
         p = {**p, "api": None}
-    limite = httpx.Limits(max_connections=6)  # rester discret : un audit ne doit pas ressembler à une attaque
-    async with client(follow_redirects=False, limits=limite) as c:
-        c.event_hooks = {"response": [_refuser_filtre]}
+    async with client(follow_redirects=False) as c:
+        c.evites = evites
+        avant, apres = _surveiller_filtre(evites)
+        c.event_hooks = {"request": [_espacer(), avant], "response": [apres]}
         async def un(cle, nom, f):
             try:
-                async with asyncio.timeout(60):
+                async with asyncio.timeout(300):
                     r = await f(c, p)
             except (httpx.HTTPError, OSError, ValueError, KeyError):  # TimeoutError est une OSError
-                r = resultat("inconnu", "Inconnu", "Vérification impossible pour le moment. Nouvel essai dans une heure.")
+                r = resultat("inconnu", "Inconnu", "Vérification impossible pour le moment. Nouvel essai dans quelques heures.")
             return {"id": cle, "nom": nom, **r}
         return await asyncio.gather(*(un(*x) for x in CONTROLES if p["preuve"] or x[0] in POUR_TOUS))
 
