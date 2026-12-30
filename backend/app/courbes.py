@@ -84,3 +84,18 @@ def construire(base, p, debut, fin):
         "deploiements": base.lire(
             "SELECT titre, debut ts FROM alertes WHERE cle=? AND debut BETWEEN ? AND ? ORDER BY debut", f"version:{pid}", debut, fin),
     }
+
+
+def comparer(base, debut, fin):
+    """Temps de réponse de tous les sites sur un même graphique."""
+    sources = {}
+    for p in plateformes.lister(base):
+        nom = p["nom"] if p["nom"] not in sources else f"{p['nom']} ({p['id']})"
+        sources[nom] = ("SELECT ts, CASE WHEN ok THEN ms END v FROM mesures WHERE cible=? AND ts BETWEEN ? AND ?", (f"{p['id']}:site", debut, fin))
+    return {
+        "debut": debut, "fin": fin, "disponibilite": {}, "echecs": [], "deploiements": [],
+        "graphes": [_graphe(base, "comparaison", "Temps de réponse des sites", "ms", choisir_pas(fin - debut), sources)],
+        "incidents": base.lire(
+            "SELECT titre, gravite, debut, fin FROM alertes WHERE gravite IN ('haute','critique') AND debut<=? AND COALESCE(fin, ?)>=? "
+            "ORDER BY debut", fin, fin, debut),
+    }

@@ -1,4 +1,4 @@
-// Explorateur de courbes : périodes, zoom à la souris, curseur commun, seuils, incidents, statistiques, export.
+// Explorateur de courbes, pour un site ou pour comparer tous les sites (site = null) : périodes, zoom à la souris, curseur commun, seuils, incidents, statistiques, export.
 import uPlot from "../vendor/uPlot.esm.js";
 import { api } from "./api.js";
 import { $, duree, el, heure } from "./dom.js";
@@ -20,7 +20,7 @@ const plage = () => vue.plage || (t => [t - vue.heures * 3600, t])(Math.floor(Da
 export const heuresAffichees = () => vue.heures;
 
 export function ouvrirCourbes(conteneur, site) {
-  if (vue.site !== site) Object.assign(vue, { site, plage: null, precedentes: [], donnees: null, masquees: new Set() });
+  if (vue.site !== site || !vue.donnees) Object.assign(vue, { site, plage: null, precedentes: [], donnees: null, masquees: new Set() });
   zone = conteneur;
   return actualiser();
 }
@@ -29,6 +29,7 @@ export function fermerCourbes() {
   traces.forEach(t => t.destroy());
   traces = [];
   zone = null;
+  vue.donnees = null;
   $("bulle").hidden = true;
 }
 
@@ -37,7 +38,7 @@ export async function actualiser() {
   const demande = ++vue.demande, [debut, fin] = plage();
   const patience = setTimeout(() => { if (zone) $("c-etat").textContent = "Chargement…"; }, 400);
   let d;
-  try { d = await api(`/api/plateformes/${vue.site}/courbes?debut=${Math.floor(debut)}&fin=${Math.ceil(fin)}`); }
+  try { d = await api(`${vue.site ? `/api/plateformes/${vue.site}/courbes` : "/api/comparaison"}?debut=${Math.floor(debut)}&fin=${Math.ceil(fin)}`); }
   catch (e) { if (zone && demande === vue.demande) $("c-etat").textContent = e.message; return; }
   finally { clearTimeout(patience); }
   if (!zone || demande !== vue.demande) return;   // une demande plus récente est partie entre-temps
@@ -152,7 +153,7 @@ function bulle(g, series) {
 }
 
 function tracer(g, series, hote, largeur) {
-  const axe = { stroke: css("--doux"), font: "12px system-ui", grid: { stroke: css("--trait"), width: 1 }, ticks: { show: false } };
+  const axe = { stroke: css("--doux"), font: "12px Geist, system-ui", grid: { stroke: css("--trait"), width: 1 }, ticks: { show: false } };
   const lignes = [{}], donnees = [g.temps], bandes = [];
   for (const s of series) {
     const n = donnees.length, show = visible(g, s);
@@ -164,7 +165,7 @@ function tracer(g, series, hote, largeur) {
   }
   const jours = vue.donnees.fin - vue.donnees.debut > 86400 * 2;
   const u = new uPlot({
-    width: largeur, height: g.id === "reponse" ? 300 : 200, legend: { show: false }, padding: [10, 12, 0, 0],
+    width: largeur, height: ["reponse", "comparaison"].includes(g.id) ? 300 : 200, legend: { show: false }, padding: [10, 12, 0, 0],
     scales: {
       x: { min: vue.donnees.debut, max: vue.donnees.fin, range: () => [vue.donnees.debut, vue.donnees.fin] },
       y: { range: (_, __, max) => {
@@ -177,7 +178,7 @@ function tracer(g, series, hote, largeur) {
         ? { day: "numeric", month: "short", ...(new Date(t * 1000).getHours() ? { hour: "2-digit", minute: "2-digit" } : {}) } : { hour: "2-digit", minute: "2-digit" })) },
       { ...axe, size: 72, values: (_, v) => v.map(x => valeur(x, g.unite)) }],
     series: lignes, bands: bandes,
-    cursor: { sync: { key: "zsr", scales: ["x", null] }, drag: { x: true, y: false, setScale: false }, y: false,
+    cursor: { sync: { key: "monitor", scales: ["x", null] }, drag: { x: true, y: false, setScale: false }, y: false,
       bind: { dblclick: () => () => { if (vue.plage || vue.precedentes.length) { vue.plage = null; vue.precedentes = []; actualiser(); } return null; } } },
     hooks: {
       drawAxes: [reperes(g)], setCursor: [bulle(g, series)],
@@ -191,6 +192,15 @@ function tracer(g, series, hote, largeur) {
     },
   }, donnees, hote);
   return u;
+}
+
+// Comparaison : la liste des sites donne déjà les chiffres, une légende cliquable suffit.
+function legende(g, series, redessiner) {
+  return el("div", { class: "legende" }, series.map(s => el("button", { class: "serie", "aria-pressed": visible(g, s), title: "Afficher ou masquer", onclick: () => {
+    const cle = `${g.id}/${s.nom}`;
+    if (!vue.masquees.delete(cle)) vue.masquees.add(cle);
+    redessiner();
+  } }, el("i", { style: { background: s.couleur } }), s.nom)));
 }
 
 function statistiques(g, series, redessiner) {
@@ -222,15 +232,15 @@ function dessiner() {
       return { ...s, couleur: css(`--s${rang % MAX_SERIES + 1}`) };
     });
     const hote = el("div", { role: "img", "aria-label": `${g.titre}. Valeurs dans le tableau qui suit.` });
-    const carte = el("div", { class: `carte courbe${g.id === "reponse" ? " large" : ""}` },
+    const carte = el("div", { class: `carte courbe${["reponse", "comparaison"].includes(g.id) ? " large" : ""}` },
       el("div", { class: "ligne" }, el("h3", {}, g.titre), g.seuil ? el("span", { class: "doux" }, `- - seuil d'alerte : ${valeur(g.seuil, g.unite)}`) : null),
-      hote, statistiques(g, series, dessiner),
-      series.length < g.series.length && el("p", { class: "doux" }, `${series.length} services les plus chargés sur ${g.series.length}. L'export CSV les contient tous.`));
+      g.id === "comparaison" ? [legende(g, series, dessiner), hote] : [hote, statistiques(g, series, dessiner)],
+      series.length < g.series.length && el("p", { class: "doux" }, `${series.length} séries les plus hautes sur ${g.series.length}. L'export CSV les contient tous.`));
     zone.append(carte);
     if (g.temps.length < 2) { hote.append(el("p", { class: "doux" }, "Pas assez de mesures sur cette période.")); continue; }
     traces.push(tracer(g, series, hote, carte.clientWidth - 32));
   }
-  if (vue.donnees.incidents.length || vue.donnees.deploiements.length) zone.append(el("div", { class: "carte large" }, el("h3", {}, "Événements sur la période"),
+  if (vue.site && (vue.donnees.incidents.length || vue.donnees.deploiements.length)) zone.append(el("div", { class: "carte large" }, el("h3", {}, "Événements sur la période"),
     el("ul", { class: "points" }, [...vue.donnees.incidents.map(i => [i.debut, `⚠ ${i.titre} (${i.fin ? duree(i.fin - i.debut) : "en cours"})`]), ...vue.donnees.deploiements.map(p => [p.ts, `⬆ ${p.titre}`])]
       .sort((a, b) => b[0] - a[0]).slice(0, 15).map(([t, texte]) => el("li", {}, el("button", { onclick: () => allerA([t - 1800, Math.min(t + 1800, Date.now() / 1000)]) }, heure(t, true)), el("span", {}, texte))))));
   zone.style.minHeight = "";
@@ -245,11 +255,11 @@ function exporter() {
   for (const g of vue.donnees.graphes) for (const s of g.series) g.temps.forEach((t, i) => {
     if (s.moy[i] !== null) lignes.push([new Date(t * 1000).toISOString(), texte(g.titre), texte(s.nom), g.unite, decimal(s.moy[i]), decimal(s.min[i]), decimal(s.max[i])].join(";"));
   });
-  const lien = el("a", { href: URL.createObjectURL(new Blob(["\ufeff" + lignes.join("\r\n")], { type: "text/csv" })), download: `${vue.site}-${new Date(vue.donnees.debut * 1000).toISOString().slice(0, 10)}.csv` });
+  const lien = el("a", { href: URL.createObjectURL(new Blob(["\ufeff" + lignes.join("\r\n")], { type: "text/csv" })), download: `${vue.site ?? "comparaison"}-${new Date(vue.donnees.debut * 1000).toISOString().slice(0, 10)}.csv` });
   lien.click();
   setTimeout(() => URL.revokeObjectURL(lien.href), 1000);
 }
 
 let attente = 0;
 addEventListener("resize", () => { clearTimeout(attente); attente = setTimeout(() => { if (zone && vue.donnees) dessiner(); }, 150); });
-matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { if (zone && vue.donnees) dessiner(); });
+addEventListener("theme", () => { if (zone && vue.donnees) dessiner(); });

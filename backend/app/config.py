@@ -8,7 +8,7 @@ _brut = yaml.safe_load((RACINE / "plateformes.yml").read_text(encoding="utf-8"))
 
 PLATEFORMES_INITIALES = _brut["plateformes"]
 SEUILS = _brut["seuils"]
-AGENT = "ZSR-Monitor/1.0"
+AGENT = "Monitor/1.0"
 SUR_RAILWAY = bool(os.getenv("RAILWAY_ENVIRONMENT_NAME"))
 VOLUME = os.getenv("RAILWAY_VOLUME_MOUNT_PATH", "")
 DONNEES = Path(os.getenv("DONNEES") or VOLUME or RACINE / "donnees")

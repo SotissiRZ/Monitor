@@ -89,7 +89,7 @@ def test_hygiene(base):
 def test_journaux_trafic_visiteurs_attaques(base):
     mem = railway.Memoire()
     logs = [log(1), log(2, "/salons?x=1"), log(3, "/_next/static/a.js"), log(4, ua="Googlebot"), log(5, ip="2.2.2.2"),
-            log(6, ua="ZSR-Monitor/1.0"), log(7, age=5000)]
+            log(6, ua="Monitor/1.0"), log(7, age=5000)]
     logs += [log(100 + i, f"/.env{i}", 404, "6.6.6.6") for i in range(12)]
     logs += [log(200 + i, "/api/auth/login", 401, "7.7.7.7", "POST", host="api.zinafast.com") for i in range(12)]
     classes, durees = railway.analyser(base, mem, ZF, logs, T)
@@ -286,3 +286,18 @@ def test_envoi_brevo(monkeypatch):
     reponse = httpx.Response(401, json={"message": "Key not found"})
     erreur = asyncio.run(alertes.envoyer("Sujet", "x"))
     assert "Key not found" in erreur and "xkeysib" not in erreur
+
+
+def test_comparaison_et_barres(base):
+    for pid in ("discame", "zinafast"):
+        for i in range(5):
+            mesure(base, T - i * 60, 1, 200, f"{pid}:site")
+    g = courbes.comparer(base, T - 3600, T)["graphes"][0]
+    assert {s["nom"]: (s["stats"] or {}).get("moy") for s in g["series"]} == {"Ticket Roogo": None, "Discame": 200, "ZinaFast": 200}
+    main.essais.clear()
+    c = TestClient(main.app)
+    assert c.get("/api/comparaison", params={"debut": T - 3600, "fin": T}).status_code == 401
+    c.post("/api/connexion", json={"mot_de_passe": "mot-de-passe-de-test"})
+    assert c.get("/api/comparaison", params={"debut": T - 3600, "fin": T}).status_code == 200
+    cible = c.get("/api/etat").json()["plateformes"][0]["cibles"][0]
+    assert len(cible["barre"]) == 24 and len(c.get("/api/plateformes/zinafast").json()["jours"]["site"]) == 30

@@ -211,6 +211,17 @@ def tendance(cible, heures=24, points=144):
                      "FROM mesures WHERE cible=? AND ts>? GROUP BY ts/? ORDER BY ts", pas, pas, cible, t - heures * 3600, pas)
 
 
+def barre(cible, tranches, pas):
+    """Disponibilité par tranche, de la plus ancienne à la plus récente. None : pas de mesure."""
+    cle, t = (cible, "barre", pas), time.time()
+    if cle not in _cache or t - _cache[cle][0] > 55:
+        fin = int(t) // pas
+        r = {x["b"]: x for x in base.lire("SELECT ts/? b, COUNT(*) n, SUM(ok) ok FROM mesures WHERE cible=? AND ts>=? GROUP BY b",
+                                          pas, cible, (fin - tranches + 1) * pas)}
+        _cache[cle] = (t, [{"ts": b * pas, "pct": 100 * r[b]["ok"] / r[b]["n"] if b in r else None} for b in range(fin - tranches + 1, fin + 1)])
+    return _cache[cle][1]
+
+
 @app.get("/api/etat", dependencies=[Depends(connecte)])
 def etat():
     t = int(time.time())
@@ -222,7 +233,7 @@ def etat():
         jeton = p["jeton"]
         fiches.append({
             "id": pid, "nom": p["nom"], "url": p["site"]["url"], "reglages": {"site": p["site"], "api": p["api"]},
-            "cibles": [{"type": g, "url": r["url"], "h24": dispo(c, 1), "j30": dispo(c, 30),
+            "cibles": [{"type": g, "url": r["url"], "h24": dispo(c, 1), "j30": dispo(c, 30), "barre": barre(c, 24, 3600),
                         "dernier": (base.lire("SELECT ts,ok,code,ms,detail FROM mesures WHERE cible=? ORDER BY ts DESC LIMIT 1", c) or [None])[0]}
                        for c, q, g, r in plateformes.cibles(base) if q["id"] == pid],
             "courbe": tendance(f"{pid}:site"),
@@ -234,6 +245,7 @@ def etat():
         "maintenant": t, "dernier_cycle": int(marche["cycle"]), "internet": marche["internet"], "plateformes": fiches,
         "alertes": base.lire("SELECT * FROM alertes WHERE fin IS NULL ORDER BY debut DESC"),
         "journal": base.lire("SELECT * FROM alertes WHERE fin IS NOT NULL AND debut>? ORDER BY debut DESC LIMIT 50", t - 30 * 86400),
+        "seuils": config.SEUILS,
         "branchements": {"email": alertes.email_configure(), "envoi": base.etat("envoi", ""), "signe_de_vie": bool(config.env("SIGNE_DE_VIE_URL")),
                          "stockage": bool(config.VOLUME) or not config.SUR_RAILWAY},
     }
@@ -253,6 +265,7 @@ def detail(pid: str, heures: int = 24):
             s = suspects.setdefault((ip, genre), {"ip": ip, "genre": genre, "n": 0, "exemple": chemin})
             s["n"] += 1
     return {
+        "jours": {g: barre(c, 30, 86400) for c, p, g, _ in plateformes.cibles(base) if p["id"] == pid},
         "services": base.etat(f"railway:{pid}", {"services": [], "tronque": False}),
         "codes": {r["nom"]: r["n"] for r in base.lire(
             "SELECT nom, SUM(valeur) n FROM series WHERE plateforme=? AND nom LIKE '_xx' AND ts>? GROUP BY nom", pid, t - heures * 3600)},
@@ -263,17 +276,26 @@ def detail(pid: str, heures: int = 24):
     }
 
 
-@app.get("/api/plateformes/{pid}/courbes", dependencies=[Depends(connecte)])
-def lire_courbes(pid: str, debut: int, fin: int):
-    p = plateformes.trouver(base, pid)
-    if not p:
-        raise HTTPException(404)
+def periode(debut, fin):
     t = int(time.time())
     fin = min(fin, t)
     debut = max(debut, t - config.RETENTION_JOURS * 86400)
     if fin - debut < 300:
         raise HTTPException(422, "Choisissez une période d'au moins 5 minutes, dans les 90 derniers jours.")
-    return courbes.construire(base, p, debut, fin)
+    return debut, fin
+
+
+@app.get("/api/plateformes/{pid}/courbes", dependencies=[Depends(connecte)])
+def lire_courbes(pid: str, debut: int, fin: int):
+    p = plateformes.trouver(base, pid)
+    if not p:
+        raise HTTPException(404)
+    return courbes.construire(base, p, *periode(debut, fin))
+
+
+@app.get("/api/comparaison", dependencies=[Depends(connecte)])
+def comparaison(debut: int, fin: int):
+    return courbes.comparer(base, *periode(debut, fin))
 
 
 # ---------- Gestion des sites ----------
@@ -363,7 +385,7 @@ def acquitter(aid: int):
 async def test_alerte():
     if not alertes.email_configure():
         raise HTTPException(409, "E-mail non configuré : renseignez BREVO_API_KEY, ALERTE_EMAIL_DE et ALERTE_EMAIL_A.")
-    erreur = await alertes.envoyer("[TEST] ZSR Monitor", "🔔 Ceci est un test : les alertes de ZSR Monitor arrivent bien.")
+    erreur = await alertes.envoyer("[TEST] Monitor", "🔔 Ceci est un test : les alertes de Monitor arrivent bien.")
     base.poser("envoi", erreur)
     if erreur:
         raise HTTPException(502, erreur)

@@ -32,9 +32,9 @@ async function executer(action, attente) {
   $("f-erreur").textContent = "";
   $("f-forcer").hidden = true;
   try {
-    await action();
+    const resultat = await action();
     $("dialogue").close();
-    apres();
+    apres(resultat.id ?? null);
   } catch (e) {
     $("f-erreur").textContent = e.message;
     $("f-forcer").hidden = e.statut !== 409;

@@ -21,7 +21,7 @@ jobs:
       - run: pip install -r requirements-dev.txt
       - run: ruff check .
       - run: pytest -q
-      - run: docker build -t zsr-monitor-backend .
+      - run: docker build -t monitor-backend .
   frontend:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -30,6 +30,6 @@ jobs:
         working-directory: frontend
     steps:
       - uses: actions/checkout@v4
-      - run: for f in public/js/*.js; do node --check "$f" || exit 1; done
-      - run: docker build -t zsr-monitor-frontend .
-      - run: docker run --rm zsr-monitor-frontend caddy validate --config /etc/caddy/Caddyfile
+      - run: for f in public/js/*.js public/js/pages/*.js; do node --check "$f" || exit 1; done
+      - run: docker build -t monitor-frontend .
+      - run: docker run --rm monitor-frontend caddy validate --config /etc/caddy/Caddyfile

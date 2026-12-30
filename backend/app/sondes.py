@@ -124,7 +124,7 @@ async def securite(plateforme):
                     if r.status_code == 200 and "html" not in r.headers.get("content-type", "") and motif.search(corps):
                         expose.append(racine + chemin)
                 if genre == "api":
-                    _, corps = await _debut(c, racine + "/zsr-monitor-page-inexistante")
+                    _, corps = await _debut(c, racine + "/monitor-page-inexistante")
                     debug = b"DEBUG = True" in corps
             r, _ = await _debut(c, plateforme["site"]["url"])
     except httpx.HTTPError:

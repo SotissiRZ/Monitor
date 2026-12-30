@@ -13,6 +13,7 @@ from cryptography.fernet import Fernet, InvalidToken
 from .config import PLATEFORMES_INITIALES, env
 from .railway import ErreurRailway
 
+# Sel figé : le changer rendrait les jetons enregistrés illisibles.
 _coffre = Fernet(base64.urlsafe_b64encode(
     hashlib.scrypt(env("MOT_DE_PASSE").encode(), salt=b"zsr-monitor-jetons", n=2**14, r=8, p=1, dklen=32)))
 

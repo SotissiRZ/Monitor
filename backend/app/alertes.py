@@ -212,7 +212,7 @@ def email_configure():
 async def envoyer(sujet, texte):
     """Envoie par Brevo. Rend une chaîne vide si le message est accepté, sinon la raison du refus."""
     corps = {
-        "sender": {"name": "ZSR Monitor", "email": env("ALERTE_EMAIL_DE")},
+        "sender": {"name": "Monitor", "email": env("ALERTE_EMAIL_DE")},
         "to": [{"email": a} for a in destinataires()],
         "subject": sujet[:150],
         "textContent": texte,

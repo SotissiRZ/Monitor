@@ -2,7 +2,7 @@ export const $ = id => document.getElementById(id);
 
 // Construit du DOM avec du texte brut : les chemins et adresses viennent d'attaquants, jamais d'innerHTML.
 export function el(nom, attrs = {}, ...enfants) {
-  const svg = ["svg", "path", "line", "text", "circle", "rect"].includes(nom);
+  const svg = ["svg", "path", "line", "circle", "rect"].includes(nom);
   const e = svg ? document.createElementNS("http://www.w3.org/2000/svg", nom) : document.createElement(nom);
   for (const [k, v] of Object.entries(attrs)) {
     if (k.startsWith("on")) e.addEventListener(k.slice(2), v);

@@ -1,5 +1,5 @@
 {
-  "name": "zsr-monitor-frontend",
+  "name": "monitor-frontend",
   "private": true,
   "type": "module"
 }

@@ -110,7 +110,7 @@ def analyser(base, mem, plateforme, logs, maintenant=None):
         if ts < maintenant - FENETRE or not mem.nouveau(log["requestId"]):
             continue
         ua, chemin, ip, code = log["clientUa"] or "", log["path"] or "/", log["srcIp"] or "?", log["httpStatus"]
-        if ua.startswith("ZSR-Monitor"):
+        if ua.startswith(AGENT):
             continue
         log = {**log, "path": chemin}
         genre = "scan" if SCAN.search(chemin) else "connexion" if echec_connexion(log) else "requete"

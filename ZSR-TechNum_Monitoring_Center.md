@@ -1,10 +1,10 @@
-# ZSR Monitor — Cahier des charges
+# Monitor — Cahier des charges
 
 Version 2.0 — 30 décembre 2026. Remplace la version 1.0, conservée dans [docs/cdc-v1.0-archive.md](docs/cdc-v1.0-archive.md).
 
 ## 1. L'essentiel
 
-ZSR Monitor répond à trois questions, dans cet ordre :
+Monitor répond à trois questions, dans cet ordre :
 
 1. **Est-ce que tout fonctionne ?** Une phrase en haut de l'écran.
 2. **Sinon, que faut-il faire ?** Chaque alerte indique le problème, sa gravité et l'action à mener.
@@ -108,14 +108,17 @@ Règles d'envoi :
 
 ## 6. Le tableau de bord
 
-De haut en bas :
+Un menu, toujours visible à gauche (derrière un bouton sur téléphone), mène à chaque page. Il liste aussi les sites, avec leur état et leur temps de réponse.
 
-1. **Verdict** : « Tout fonctionne » ou « 2 problèmes à traiter ».
-2. **À traiter** : alertes ouvertes, les plus graves en premier, avec l'action à mener.
-3. **Une carte par plateforme** : état, temps de réponse, disponibilité, échéances, sécurité, visiteurs.
-4. **Détail d'une plateforme**, à la demande : courbes (voir ci-dessous), services, requêtes, visiteurs, activité suspecte.
-5. **Reste à brancher** : ce qui manque à la configuration. Disparaît quand tout est prêt.
-6. **Historique** des incidents sur 30 jours.
+| Page | Contenu |
+|---|---|
+| **Vue d'ensemble** | Verdict (« Tout fonctionne » ou « 2 problèmes à traiter »), chiffres clés, alertes à traiter, liste des sites, comparaison de leurs temps de réponse |
+| **Incidents** | Alertes en cours avec l'action à mener, historique sur 30 jours, filtres par type et par site |
+| **Sécurité** | Tous les contrôles, site par site, et les conseils |
+| **Réglages** | Connexions à brancher, test des alertes, sites surveillés, seuils |
+| **Page d'un site** | Disponibilité sur 30 jours, puis quatre onglets : performances, trafic et visiteurs, sécurité, incidents |
+
+Une pastille rouge dans le menu signale les incidents ouverts et les réglages indispensables manquants.
 
 ### Courbes
 
@@ -129,7 +132,7 @@ Graphiques : temps de réponse du site et de l'API ; avec le jeton Railway, traf
 - **Statistiques** : disponibilité, minimum, moyenne, 95e centile et maximum de la période affichée.
 - **Export CSV** de la période, lisible par Excel.
 
-L'écran s'adapte au téléphone et au mode sombre. Une couleur est toujours accompagnée d'un symbole et d'un texte.
+L'écran s'adapte au téléphone. Le thème clair ou sombre suit l'appareil et se change dans le menu. Une couleur est toujours accompagnée d'un symbole et d'un texte.
 
 ## 7. Sécurité et vie privée
 
