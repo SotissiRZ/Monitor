@@ -17,7 +17,10 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from app import alertes, analyse, cloudflare, comptes, config, courbes, main, plateformes, railway, rapport, reseau, securite, sondes, stats, suivis, visites
+from app import (
+    alertes, analyse, cloudflare, comptes, config, courbes, explications, flux, main, plateformes, railway,
+    rapport, reseau, securite, sondes, stats, suivis, visites,
+)
 from app.base import Base
 
 ZF = next(p for p in config.PLATEFORMES_INITIALES if p["id"] == "zinafast")
@@ -1127,7 +1130,7 @@ def test_analyse_messages():
         msg("2026-01-01 LOG:  checkpoint complete"), msg("INFO démarré"), msg("a.py:1: UnorderedObjectListWarning: x"), msg("Not Found: /a"),
         msg("ValueError: commande 12 refusée", age=59.95), msg("    at payer (a.js:3)", age=59.9), msg("ValueError: commande 98 refusée", age=30),
         msg("connexion postgres://admin:motsecret@hote password=abc123 Authorization: Bearer abcdefghijkl", "info")], {"s": "api"}, T - 3600, T)
-    assert r["total"] == {"erreur": 2, "attention": 2, "info": 3}                    # stderr n'est pas toujours une erreur
+    assert r["total"] == {"erreur": 2, "attention": 1, "info": 4}                    # stderr n'est pas toujours une erreur
     assert (r["groupes"][0]["n"], r["groupes"][0]["texte"]) == (2, "ValueError: commande 98 refusée")
     assert not any(x in json.dumps(r) for x in ("motsecret", "abc123", "abcdefghijkl"))
     assert r["lignes"][0]["ts"] > r["lignes"][-1]["ts"] and any("refusée\n    at payer" in x["texte"] for x in r["lignes"])  # détail recollé
@@ -1164,7 +1167,103 @@ def test_analyse_versions_et_filtre(base, monkeypatch):
 def test_analyse_reservee_au_proprietaire():
     pid = "zinafast"
     main.base.ecrire("UPDATE plateformes SET jeton='' WHERE id=?", pid)
-    for vue in ("demandes", "messages", "versions"):
+    for vue in ("demandes", "messages", "versions", "reseau"):
         assert client("curieux@test.fr", "un-mot-de-passe-long").get(f"/api/plateformes/{pid}/{vue}").status_code == 404
         assert client().get(f"/api/plateformes/{pid}/{vue}").status_code == 409
     assert client().get(f"/api/plateformes/{pid}/demandes?heures=9999").status_code == 422
+
+
+def test_messages_expliques():
+    def msg(texte, age):
+        return {"timestamp": datetime.fromtimestamp(T - age, UTC).isoformat(), "message": texte, "severity": "error", "tags": {"serviceId": "s"}}
+    r = analyse.resumer_messages([
+        msg('Error: Failed to find Server Action "x". This request might be from an older or newer deployment.', 90),
+        msg('Error: Failed to find Server Action "y". This request might be from an older or newer deployment.', 80), msg("    at r$ (/app/a.js:1)", 79.9),
+        msg('Error: Failed to find Server Action "7f3a9c0d11". This request', 70), msg("FATAL: sorry, too many clients already", 60),
+        msg("TypeError: x is undefined", 50), msg("LOG:  checkpoint starting: time", 40)], {"s": "site"}, T - 3600, T)
+    assert r["total"] == {"erreur": 2, "attention": 0, "info": 4}
+    g = {x["clair"]["titre"]: x for x in r["groupes"]}
+    assert g["Un robot a testé une faille connue"]["n"] == 2 and "Une page n'était plus à jour" in g
+    assert r["groupes"][0]["niveau"] == "erreur" and not any("enregistre" in t for t in g)      # la vie normale du serveur n'est pas un problème
+    assert all(x["clair"]["faire"] and "at r$" not in x["clair"]["sens"] for x in r["groupes"])
+    assert len({i for i, *_ in explications.REGLES}) == len(explications.REGLES)
+
+
+def lien(dst, port, src=40000, sens="egress", proto="tcp", service="s"):
+    return {"direction": sens, "l4Protocol": proto, "srcAddr": "10.0.0.1", "dstAddr": dst, "srcPort": src, "dstPort": port, "byteCount": 10, "serviceId": service}
+
+
+def test_reseau_connexions_suspectes():
+    noms = {"s": "site"}
+    normal = [lien("8.8.8.8", 0, 0, proto="icmp")] * 50 + [lien(f"9.9.{i}.1", 443) for i in range(200)]
+    normal += [lien(f"9.9.{i}.1", 50000, 8080) for i in range(200)] + [lien("fd12::1", 23)] * 9 + [lien("ff02::1:3", 5355, 60000, proto="udp")] * 9
+    assert flux.suspects(normal, [{"serviceId": "s", "qname": "api.stripe.com"}], noms) == []    # tests de connexion, sites, réponses, réseau privé
+    genres = lambda f, n=(): [x["genre"] for x in flux.suspects(f, n, noms)]  # noqa: E731
+    assert genres([lien("9.9.9.9", 23)] * 3) == ["port"]
+    assert genres([lien(f"9.9.9.{i}", 25) for i in range(6)]) == ["email"]
+    assert genres([lien(f"9.9.9.{i}", 22) for i in range(40)]) == ["balayage"]
+    assert genres([], [{"serviceId": "s", "qname": "pool.supportxmr.com"}]) == ["minage"]
+
+
+def test_alertes_reseau(base):
+    def serie(nom, ts, v):
+        base.ecrire("INSERT INTO series VALUES(?,?,?,?,?)", ts, "zinafast", "", nom, v)
+    for h in range(8, 100):
+        serie("envoye", T - h * 3600, 20)
+        serie("trafic", T - h * 3600, 100)
+    serie("envoye", T - 400, 250)
+    base.poser("flux:zinafast", {"ts": T, "portes": [{"service": "pg", "port": 5432, "base": "PostgreSQL"}, {"service": "x", "port": 7000, "base": ""}],
+                                 "suspects": [{"service": "site", "genre": "minage", "detail": "site contacte pool"}]})
+    o = passe(base)
+    assert o["sortant:zinafast"]["gravite"] == "critique" and "pg (PostgreSQL)" in o["base_ouverte:zinafast"]["detail"]
+    assert "sortie:zinafast" in o and "afflux:zinafast" not in o
+    serie("trafic", T - 300, 4000)                                        # 20 000 demandes : les visites expliquent les données envoyées
+    base.poser("flux:zinafast", {"ts": T - 5000, "portes": [], "suspects": []})
+    o = passe(base)
+    assert "afflux:zinafast" in o and "sortie:zinafast" not in o
+    assert "sortant:zinafast" in o                                        # lecture trop ancienne : on ne ferme rien
+    base.ecrire("DELETE FROM series WHERE ts<?", T - 86400)
+    assert "afflux:zinafast" not in passe(base)                           # moins de deux jours d'historique
+
+
+def test_reseau_releve_et_vue(base, monkeypatch):
+    maintenant = int(time.time())
+    quart = maintenant // 300 * 300
+
+    async def faux(c, jeton, requete, **v):
+        if requete is railway.Q_JETON:
+            return {"projectToken": {"projectId": "p", "environmentId": "e"}}
+        if requete is railway.Q_ENV:
+            return {"environment": {"serviceInstances": {"edges": [{"node": {"serviceId": "s", "serviceName": "site ", "domains": {"customDomains": [{"domain": "x"}]}}}]}}}
+        if requete is flux.Q_FLUX:
+            lignes = [(lien("9.9.9.9", 443, src), quart - 700, "internet") for src in (40001, 40002)] + [(lien("9.9.9.8", 23), quart - 700, "internet")]
+            lignes += [(lien("fd12::1", 5432), quart - 700, "service")]
+            debut, fin = railway.horodatage(v["b"]), railway.horodatage(v["a"])
+            return {"networkFlowLogs": [{**x, "byteCount": 1_000_000, "peerKind": genre, "captureEnd": datetime.fromtimestamp(ts, UTC).isoformat()}
+                                        for x, ts, genre in lignes if debut <= ts <= fin]}
+        if requete is flux.Q_NOMS:
+            return {"dnsQueryLogs": [{"qname": "api.exemple.com", "answers": ["9.9.9.9"], "serviceId": "s"}]}
+        return {"s0": [{"applicationPort": 5432, "proxyPort": 1, "domain": "d", "deletedAt": None}, {"applicationPort": 6379, "deletedAt": "2026"}]}
+    monkeypatch.setattr(railway, "_appel", faux)
+    asyncio.run(flux.relever(base, "zinafast", "j"))
+    asyncio.run(flux.relever(base, "zinafast", "j"))
+    assert [r["valeur"] for r in base.lire("SELECT valeur FROM series WHERE nom='envoye'")] == [3]   # ni doublon, ni échange interne
+    assert [x["base"] for x in base.etat("flux:zinafast")["portes"]] == ["PostgreSQL"]
+    v = asyncio.run(flux.vue(base, "zinafast", "j", 1))
+    assert v["services"][0]["envoye"] == 3 and round(sum(t["envoye"] for t in v["tranches"]), 6) == 3
+    assert {(c["nom"], c["n"], c["suspect"]) for c in v["contacts"]} == {("api.exemple.com", 2, False), ("", 1, True)}
+
+
+def test_reseau_lecture_incomplete(monkeypatch):
+    """Pendant une attaque, il y a trop de connexions pour tout lire : le volume est estimé, pas sous-évalué."""
+    async def faux(c, jeton, requete, **v):
+        fin = railway.horodatage(v["a"])
+        return {"networkFlowLogs": [{**lien("9.9.9.9", 443, i + 1000), "byteCount": 1_000_000, "peerKind": "edge_proxy",
+                                     "captureEnd": datetime.fromtimestamp(fin - i, UTC).isoformat()} for i in range(v["n"])]}
+    monkeypatch.setattr(railway, "_appel", faux)
+    monkeypatch.setattr(flux, "LIGNES", 26)
+    debut = T // 300 * 300 - 300
+    lignes, complet = asyncio.run(flux.lire(None, "j", "e", debut, debut + 300))
+    assert complet == debut + 200
+    v = flux.volumes(lignes, {"s": "site"}, debut, debut + 300, complet)
+    assert list(v) == [(debut + 300, "site", "envoye")] and 280 < v[debut + 300, "site", "envoye"] < 330

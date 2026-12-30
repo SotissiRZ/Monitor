@@ -13,7 +13,7 @@ from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Req
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
-from . import alertes, analyse, cloudflare, comptes, config, courbes, plateformes, railway, rapport, securite, sondes, stats, suivis, visites
+from . import alertes, analyse, cloudflare, comptes, config, courbes, flux, plateformes, railway, rapport, securite, sondes, stats, suivis, visites
 from .base import Base
 
 logging.getLogger("httpx").setLevel(logging.WARNING)  # une ligne par contrôle noierait les vrais messages
@@ -125,6 +125,7 @@ async def _relever_railway(p):
         nouveau = await railway.collecter(base, memoire, p, jeton)
         base.poser(f"railway:{pid}", nouveau)
         base.poser(f"source:{pid}", {"echecs": 0, "erreur": ""})
+        await relever_reseau(pid, jeton)
         for s in nouveau["services"]:
             if ancien.get(s["nom"]) and s["deploiement"] and s["deploiement"] != ancien[s["nom"]]:
                 t = int(time.time())
@@ -134,6 +135,13 @@ async def _relever_railway(p):
         source = base.etat(f"source:{pid}", {"echecs": 0})
         detail = str(e) if isinstance(e, railway.ErreurRailway) else f"réponse inattendue ({type(e).__name__})"
         base.poser(f"source:{pid}", {"echecs": source["echecs"] + 1, "erreur": detail})
+
+
+async def relever_reseau(pid, jeton):
+    try:
+        await flux.relever(base, pid, jeton)
+    except Exception as e:  # complément : son échec ne doit pas faire croire que le reste ne marche plus
+        logging.warning("réseau %s : %s", pid, e if isinstance(e, railway.ErreurRailway) else type(e).__name__)
 
 
 async def cycle_stats():
@@ -805,6 +813,11 @@ async def lire_messages(pid: str, compte: Compte, heures: Heures = 24, niveau: L
                         service: Annotated[str, Query(max_length=100)] = "", texte: Annotated[str, Query(max_length=120)] = "", avant: float | None = None):
     demande = (heures, niveau, service, texte, avant)
     return await _analyser(pid, compte, ("messages", *demande), lambda j: analyse.messages(j, *demande), 8)
+
+
+@app.get("/api/plateformes/{pid}/reseau")
+async def lire_reseau(pid: str, compte: Compte, heures: Heures = 24):
+    return await _analyser(pid, compte, ("reseau", heures), lambda j: flux.vue(base, pid, j, heures))
 
 
 @app.get("/api/plateformes/{pid}/versions")

@@ -49,3 +49,6 @@ seuils:
   inscriptions_facteur: 5
   paiements_habituels: 5         # silence anormal si, aux mêmes heures, chacune des 4 dernières semaines en avait au moins N
   requetes_ip: 3000             # requêtes d'une même IP sur 15 minutes
+  demandes_15min: 5000          # demandes, toutes adresses confondues, sur 15 minutes
+  reseau_mo: 200                # Mo reçus ou envoyés sur 15 minutes
+  reseau_facteur: 3             # et N fois le plus fort quart d'heure des 7 derniers jours

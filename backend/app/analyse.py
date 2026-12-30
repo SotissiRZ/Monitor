@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 
 import httpx
 
-from . import railway
+from . import explications, railway
 from .config import AGENT
 
 TRANCHES = 48
@@ -176,21 +176,26 @@ def resumer_messages(lignes, noms, debut, fin, choix="", service=""):
             continue
         texte = masquer(brut)
         titre = texte.split("\n")[0]
-        n = niveau(severite, titre)
+        connu = explications.expliquer(texte)
+        n = niveau(severite, titre) if not connu else "info" if connu[1] == "calme" else connu[1]
+        clair = connu[2] if connu else explications.INCONNUE.get(n)
+        signale = n != "info" or (connu and connu[1] == "calme")
         total[n] += 1
         tranches[min(TRANCHES - 1, int((ts - debut) / pas))][n] += 1
-        if n != "info":
-            g = groupes.setdefault((nom, n, VARIABLE.sub("#", titre)[:200]), {"service": nom, "niveau": n, "texte": titre[:300], "n": 0, "premier": ts, "dernier": ts})
+        if signale:
+            g = groupes.setdefault((nom, n, connu[0] if connu else VARIABLE.sub("#", titre)[:200]),
+                                   {"service": nom, "niveau": n, "clair": clair, "texte": titre[:300], "n": 0, "premier": ts, "dernier": ts})
             g["n"] += 1
             g["premier"] = min(g["premier"], ts)
             if ts >= g["dernier"]:
-                g["dernier"], g["texte"] = ts, titre[:300]
+                g["dernier"], g["texte"] = ts, texte[:2000]
         if not choix or n == choix:
-            gardes.append({"ts": round(ts, 3), "service": nom, "niveau": n, "texte": texte[:4000]})
+            gardes.append({"ts": round(ts, 3), "service": nom, "niveau": n, "clair": clair, "texte": texte[:4000]})
     gardes.sort(key=lambda x: -x["ts"])
     return {"total": {n: total[n] for n in ("erreur", "attention", "info")}, "pas": int(pas),
             "tranches": [{"ts": int(debut + i * pas), **{n: tranches[i][n] for n in ("info", "attention", "erreur")}} for i in range(TRANCHES)],
-            "groupes": sorted(groupes.values(), key=lambda g: (g["niveau"] != "erreur", -g["n"]))[:20], "lignes": gardes[:100], "suite": len(gardes) > 100}
+            "groupes": sorted(groupes.values(), key=lambda g: (("erreur", "attention", "info").index(g["niveau"]), -g["n"]))[:20],
+            "lignes": gardes[:100], "suite": len(gardes) > 100}
 
 
 async def messages(jeton, heures, choix="", service="", texte="", avant=None):

@@ -193,6 +193,41 @@ export const GUIDES = {
     voir: ["ddos", "aspiration"],
   },
 
+  afflux: {
+    titre: "Un afflux inhabituel arrive sur votre site",
+    passe: "Votre site reçoit beaucoup plus de demandes ou de données que d'habitude. C'est un vrai succès, ou une attaque qui cherche à le faire tomber.",
+    faire: ["Avez-vous lancé une publicité, un envoi d'e-mails ou une vente ? Si oui, c'est sans doute normal.", "Regardez dans « Visiteurs » si les visites montent aussi. Beaucoup de demandes sans visiteurs, c'est une attaque.", "En cas d'attaque, activez le filtre de votre hébergeur ou le mode « Under Attack » de Cloudflare.", "Fixez une limite de dépense chez votre hébergeur : ce trafic peut être facturé."],
+    chez: FILTRE,
+    dev: "Comparer adresses, pays, agents et chemins demandés ; placer un filtre devant l'origine, limiter le débit par route et mettre en cache les pages coûteuses.",
+    delai: "L'alerte porte sur les 15 dernières minutes : elle se ferme quand le trafic redevient normal.",
+    voir: ["ddos", "aspiration"],
+  },
+  sortie: {
+    titre: "Beaucoup de données sortent de votre site",
+    passe: "Votre serveur envoie bien plus de données que d'habitude, sans que les visites l'expliquent. Quelqu'un copie peut-être vos informations.",
+    faire: ["Une sauvegarde, un export ou un envoi de vidéos est-il en cours ? Si oui, c'est normal.", "Sinon, ouvrez « Analyse » puis « Réseau » pour voir quel service envoie ces données et à qui.", "Si personne ne sait l'expliquer, coupez ce service et changez les mots de passe et les clés.", "Gardez les journaux : ils serviront à savoir ce qui est sorti."],
+    dev: "Identifier le service et la destination, chercher les exports et les réponses volumineuses, révoquer jetons et sessions suspects, vérifier les accès à la base et au stockage.",
+    delai: "L'alerte porte sur les 15 dernières minutes : elle se ferme quand l'envoi redevient normal.",
+    voir: ["fuite-donnees", "acces-donnees"],
+  },
+  sortant: {
+    titre: "Votre serveur se comporte comme un serveur piraté",
+    passe: "Il appelle des adresses qu'un site web n'a pas de raison d'appeler : cryptomonnaie, envoi de spam ou recherche d'autres victimes. Vous pouvez payer la facture à la place du pirate.",
+    faire: ["Montrez le détail de l'alerte à votre développeur : reconnaît-il ce service ?", "Si personne ne le reconnaît, arrêtez le service touché.", "Remettez en ligne une version saine, avec des logiciels à jour.", "Changez ensuite tous les mots de passe et toutes les clés que ce service connaissait."],
+    dev: "Conserver une copie des journaux, chercher le processus et son point d'entrée (dépendance, exécution à distance), reconstruire l'image depuis une source sûre, renouveler les secrets et filtrer le trafic sortant.",
+    delai: "L'alerte porte sur les 15 dernières minutes : elle se ferme quand ces appels s'arrêtent. Cela ne prouve pas que le pirate est parti.",
+    voir: ["minage", "execution", "logiciel-perime"],
+  },
+  base_ouverte: {
+    titre: "Votre base de données est accessible depuis Internet",
+    passe: "N'importe qui peut essayer d'y entrer : seul son mot de passe la protège. Vos clients et vos commandes y sont enregistrés.",
+    faire: ["Demandez à votre développeur si cet accès sert à quelqu'un.", "S'il ne sert pas, faites-le fermer. Votre site continuera de marcher s'il passe par le réseau privé de l'hébergeur.", "S'il sert, exigez un mot de passe long et unique."],
+    chez: { railway: ["Ouvrez le service de la base, puis « Settings » et « Networking ».", "Avant de retirer l'accès public (TCP Proxy), vérifiez que le site utilise l'adresse privée, qui finit par « .railway.internal »."] },
+    dev: "Basculer DATABASE_URL sur le nom privé, retirer le proxy TCP public, renouveler le mot de passe, puis passer par un tunnel pour l'administration.",
+    delai: "Monitor relit les accès ouverts toutes les 5 minutes.",
+    voir: ["base-ouverte"],
+  },
+
   fichiers: {
     titre: "Des fichiers privés sont accessibles",
     passe: "N'importe qui peut télécharger des fichiers qui devraient rester sur le serveur. Ils contiennent souvent des mots de passe. Considérez qu'ils ont déjà été lus.",

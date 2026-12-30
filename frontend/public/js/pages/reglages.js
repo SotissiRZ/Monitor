@@ -19,6 +19,10 @@ const SEUILS_TRAFIC = [
   ["Quelqu'un essaie de forcer des comptes", s => `${s.echecs_connexion_ip} connexions ratées depuis une adresse en 15 min`, "haute"],
   ["Des visiteurs voient des erreurs", s => `${s.erreurs_5xx_pct} % des pages en 10 min`, "haute"],
   ["Le serveur est presque plein", s => `${s.ressource_pct} % de sa puissance, de sa mémoire ou de son espace`, "haute"],
+  ["Un afflux inhabituel arrive sur le site", s => `${s.reseau_facteur} fois le record de la semaine, et au moins ${s.demandes_15min.toLocaleString("fr-FR")} demandes ou ${s.reseau_mo} Mo en 15 min`, "haute"],
+  ["Beaucoup de données sortent du site", s => `${s.reseau_facteur} fois le record de la semaine, et au moins ${s.reseau_mo} Mo en 15 min`, "haute"],
+  ["Le serveur se comporte comme un serveur piraté", () => "Dès que Monitor le repère", "haute"],
+  ["La base de données est accessible depuis Internet", () => "Dès que Monitor le repère", "moyenne"],
   ["Un robot cherche des failles", s => `${s.scans_ip} adresses sensibles essayées en 15 min`, "moyenne"],
 ];
 

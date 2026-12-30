@@ -122,6 +122,11 @@ En option, pour chaque site : l'adresse de santé de son API, un texte qui doit 
 | 🟠 Haute | Déploiement en échec | Dès détection |
 | 🟠 Haute | Échecs de connexion répétés | 10 par adresse IP en 15 min |
 | 🟠 Haute | Trafic massif d'une seule adresse | 3 000 requêtes en 15 min |
+| 🔴 Critique | Le serveur appelle un service de cryptomonnaie | Dès détection |
+| 🟠 Haute | Connexions sortantes suspectes : port de pirate, spam direct, balayage | 3 connexions / 5 serveurs d'e-mail / 30 adresses en 15 min |
+| 🟠 Haute | Afflux inhabituel | 5 000 demandes ou 200 Mo en 15 min, et 3 fois le record de la semaine |
+| 🟠 Haute | Beaucoup de données sortent, sans hausse des visites | 200 Mo en 15 min, et 3 fois le record de la semaine |
+| 🟡 Moyenne | Base de données accessible depuis Internet | Dès détection |
 | 🟠 Haute | Certificat non renouvelé | 14 jours |
 | 🟡 Moyenne | Lenteur | 3 s, ou 2,5 fois la normale, sur 10 min |
 | 🟡 Moyenne | Recherche de failles | 10 chemins sensibles par IP en 15 min |
@@ -196,9 +201,13 @@ Lu à la demande chez Railway, sur 1 h, 24 h ou 7 jours. Rien n'est enregistré 
 
 - **Demandes** : volume, refus, pannes, attente (50, 95 et 99 %) dans le temps et page par page ; listes des pannes, refus et demandes les plus lentes.
 - **Messages du serveur** : recherche, filtre par niveau et par service, suivi en direct toutes les 10 secondes, erreurs identiques regroupées, détail recollé à son erreur.
+- **Messages expliqués** : chaque message reconnu devient une phrase simple (ce que c'est, si c'est grave, quoi faire). Le texte d'origine reste derrière « Pour le développeur ». Règles dans `backend/app/explications.py`.
+- **Réseau** : données reçues et envoyées, services ouverts sur Internet, adresses que le serveur appelle.
 - **Mises en ligne** : chaque version, ses services et l'effet mesuré une heure avant et après.
 
-Limites : 8 000 demandes par version et 5 000 messages par lecture ; au-delà, la page indique depuis quand elle est complète. Le langage de requête de Railway (RailQL) refuse les jetons de projet : pas de requêtes libres. Pas de traces, ni de trafic réseau.
+Limites : 8 000 demandes par version et 5 000 messages par lecture ; au-delà, la page indique depuis quand elle est complète. Le langage de requête de Railway (RailQL) refuse les jetons de projet : pas de requêtes libres. Pas de traces.
+
+Réseau : volumes gardés, adresses lues à la demande. Les connexions des 15 dernières minutes sont examinées toutes les 5 minutes ; 5 000 lignes au plus par lecture. Monitor voit qui parle à qui, jamais le contenu. Il alerte, il ne bloque pas.
 
 ## 7. Sécurité et vie privée
 

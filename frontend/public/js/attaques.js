@@ -45,7 +45,7 @@ export const ATTAQUES = {
     urgence: ["Fermez l'accès par lequel elles sont sorties.", PREUVES, "Notez ce qui a fuité, pour combien de personnes et depuis quand.", SECRETS, PREVENIR, "Dites simplement la vérité à vos clients : ce qui s'est passé, ce qu'ils risquent, quoi faire."],
     eviter: ["Ne gardez que les données utiles et effacez les anciennes.", "Limitez les personnes qui peuvent exporter les listes de clients."],
     dev: "Reconstituer les accès depuis les journaux, invalider les sessions et les jetons, forcer le renouvellement des mots de passe, chiffrer les champs sensibles et tracer les exports.",
-    vu: ["indices", "Fichiers privés accessibles, clés visibles et nouveaux administrateurs."],
+    vu: ["indices", "Fichiers privés accessibles, clés visibles, nouveaux administrateurs, et envoi anormal de données avec une clé Railway."],
   },
   "porte-derobee": {
     titre: "Le pirate revient après le nettoyage", famille: "urgence", mots: "backdoor webshell porte dérobée",
@@ -63,7 +63,7 @@ export const ATTAQUES = {
     urgence: ["Coupez le service touché et fixez une limite de dépense chez votre hébergeur.", PREUVES, "Réinstallez depuis une source saine.", SECRETS],
     eviter: ["Alerte de dépense chez l'hébergeur.", "Logiciels à jour."],
     dev: "Identifier le processus et son point d'entrée (dépendance, exécution à distance, conteneur exposé), reconstruire l'image et filtrer le trafic sortant.",
-    vu: ["indices", "Puissance du serveur anormale, avec une clé Railway."],
+    vu: ["oui", "Appels vers les services de cryptomonnaie, envois de spam et puissance anormale, avec une clé Railway."],
   },
   "spam-google": {
     titre: "Google affiche des pages que je n'ai pas créées", famille: "urgence", mots: "seo spam japonais pharmacie casino pages",
@@ -82,7 +82,7 @@ export const ATTAQUES = {
     urgence: ["Avec Cloudflare devant le site, activez « Under Attack Mode ». Chez Vercel, activez « Attack Mode ».", "Sans filtre, prévenez votre hébergeur tout de suite.", "Fixez une limite de dépense : ce trafic peut être facturé.", "Ne payez jamais quelqu'un qui promet d'arrêter l'attaque."],
     eviter: ["Placez un filtre devant le site avant d'en avoir besoin.", "Gardez secrète l'adresse directe du serveur."],
     dev: "Proxy devant l'origine, origine fermée au reste du monde, cache, limites de débit par route, délais courts et protection des recherches coûteuses.",
-    vu: ["oui", "La panne et la lenteur, pour tous les sites. L'adresse qui surcharge, avec une clé Railway."],
+    vu: ["oui", "La panne et la lenteur, pour tous les sites. L'afflux de demandes et l'adresse qui surcharge, avec une clé Railway."],
   },
   scan: {
     titre: "Des robots cherchent des failles", famille: "cible", mots: "scan robots vulnérabilités env git wp-admin",
@@ -392,7 +392,7 @@ export const ATTAQUES = {
     urgence: ["Fermez l'accès public tout de suite.", "Changez le mot de passe de la base.", "Vérifiez les accès récents, et vos données.", PREVENIR],
     eviter: ["Base joignable seulement par votre serveur."],
     dev: "Réseau privé, règles RLS (Supabase) ou Security Rules (Firebase) par défaut fermées, buckets privés, adresses signées et sauvegardes testées.",
-    vu: ["non", "Monitor ne teste que votre site, pas votre base."],
+    vu: ["indices", "Une base ouverte sur Internet chez Railway, avec une clé. Ailleurs, Monitor ne teste que votre site."],
   },
   "ordinateur-infecte": {
     titre: "Mon ordinateur de travail est infecté", famille: "logiciels", mots: "infostealer virus logiciel espion ordinateur cracké",

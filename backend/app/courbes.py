@@ -55,10 +55,11 @@ def _railway(base, pid, debut, fin):
     yield _graphe(base, "attaques", "Tentatives suspectes (par 5 min)", "", pas,
                   {"Connexions ratées": globale("attaque_connexion"), "Recherche de failles": globale("attaque_scan")})
     yield _graphe(base, "p95", "Attente réelle des visiteurs", "ms", pas, {"95 % attendent moins de": globale("p95")})
-    for nom, titre in (("cpu", "Puissance utilisée"), ("memoire", "Mémoire utilisée"), ("disque", "Espace de stockage utilisé")):
+    for nom, titre, unite in (("cpu", "Puissance utilisée", "%"), ("memoire", "Mémoire utilisée", "%"), ("disque", "Espace de stockage utilisé", "%"),
+                              ("recu", "Données reçues (par 5 min)", "Mo"), ("envoye", "Données envoyées (par 5 min)", "Mo")):
         services = [r["service"] for r in base.lire(
             "SELECT DISTINCT service FROM series WHERE plateforme=? AND nom=? AND ts BETWEEN ? AND ? ORDER BY service", pid, nom, debut, fin)]
-        yield _graphe(base, nom, titre, "%", pas, {s: (une, (pid, nom, s, debut, fin)) for s in services}, SEUILS["ressource_pct"])
+        yield _graphe(base, nom, titre, unite, pas, {s: (une, (pid, nom, s, debut, fin)) for s in services}, *([SEUILS["ressource_pct"]] if unite == "%" else []))
 
 
 def construire(base, p, debut, fin):

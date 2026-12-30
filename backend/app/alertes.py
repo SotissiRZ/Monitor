@@ -11,7 +11,7 @@ from urllib.parse import quote, urlsplit
 
 import httpx
 
-from . import plateformes, suivis
+from . import flux, plateformes, suivis
 from .config import ADRESSE_PUBLIQUE, SEUILS, env
 from .securite import bilan
 
@@ -198,6 +198,38 @@ def _paiements(base):
             yield cle, None  # seul un nouveau paiement réussi prouve que tout est rentré dans l'ordre
 
 
+def _reseau(base, p, maintenant):
+    """Attaques visibles dans le trafic : site inondé, données qui sortent, serveur détourné, base ouverte à tous."""
+    pid = p["id"]
+
+    def anormal(nom, minimum, facteur=1):
+        """Jamais vu cette semaine, et de loin. Sans deux jours d'historique, on ne sait pas ce qui est normal."""
+        n, plus_haut, heures = flux.record(base, pid, nom, maintenant, facteur)
+        return n if heures >= 48 and n >= minimum and n > SEUILS["reseau_facteur"] * plus_haut else 0
+
+    demandes, recu, envoye = anormal("trafic", SEUILS["demandes_15min"], 5), anormal("recu", SEUILS["reseau_mo"]), anormal("envoye", SEUILS["reseau_mo"])
+    volume = f"{demandes:.0f} demandes" if demandes else f"{recu:.0f} Mo reçus"
+    yield f"afflux:{pid}", anomalie(
+        p, "haute", "un afflux inhabituel arrive sur le site", f"{volume} en 15 min, plus de {SEUILS['reseau_facteur']} fois le record de la semaine",
+        "Avez-vous lancé une publicité ou une vente ? Sinon, c'est peut-être une attaque : ouvrez « Résoudre » pour la filtrer.") if demandes or recu else None
+    # Beaucoup de visiteurs reçoivent beaucoup de pages : l'envoi n'est suspect que si les visites n'expliquent rien.
+    yield f"sortie:{pid}", anomalie(
+        p, "haute", "beaucoup de données sortent du site", f"{envoye:.0f} Mo envoyés en 15 min, plus de {SEUILS['reseau_facteur']} fois le record de la semaine",
+        "Si ce n'est pas une sauvegarde ou un export que vous avez lancé, quelqu'un copie peut-être vos données.") if envoye and not demandes else None
+
+    etat = base.etat(f"flux:{pid}")
+    if not etat or maintenant - etat["ts"] > 1200:
+        return  # lecture en panne : ne rien conclure, ni ouvrir ni fermer
+    s = etat["suspects"]
+    yield f"sortant:{pid}", anomalie(
+        p, "critique" if any(x["genre"] == "minage" for x in s) else "haute", "le serveur a un comportement suspect", ". ".join(x["detail"] for x in s[:3]),
+        "Un pirate se sert peut-être de votre serveur. Montrez ce message à votre développeur aujourd'hui.") if s else None
+    bases = [x for x in etat["portes"] if x["base"]]
+    yield f"base_ouverte:{pid}", anomalie(
+        p, "moyenne", "la base de données est accessible depuis Internet", ", ".join(f"{x['service']} ({x['base']})" for x in bases),
+        "Seul son mot de passe la protège. Fermez cet accès s'il ne sert pas.") if bases else None
+
+
 def _railway(base, mem, maintenant):
     for p in plateformes.lister(base):
         pid = p["id"]
@@ -254,6 +286,7 @@ def _railway(base, mem, maintenant):
             "C'est courant sur Internet. Regardez dans « Sécurité » que rien n'est exposé.",
         ) if n >= SEUILS["scans_ip"] else None
 
+        yield from _reseau(base, p, maintenant)
         ip, n = (Counter(e[2] for e in ev).most_common(1) or [("", 0)])[0]
         yield f"flood:{pid}", anomalie(
             p, "haute", "une seule adresse surcharge le site", f"{ip} : {n} demandes en 15 min",

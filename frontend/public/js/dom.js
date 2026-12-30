@@ -25,5 +25,5 @@ export const duree = s => s < 60 ? "moins d'1 min" : s < 3600 ? `${Math.floor(s 
 export function tableau(entetes, lignes, textes = 1) {
   return el("table", {},
     el("thead", {}, el("tr", {}, entetes.map((t, i) => el("th", { class: i >= textes ? "n" : null, scope: "col" }, t)))),
-    el("tbody", {}, lignes.map(l => el("tr", {}, l.map((c, i) => el("td", { class: i >= textes ? "n" : null }, String(c)))))));
+    el("tbody", {}, lignes.map(l => el("tr", {}, l.map((c, i) => el("td", { class: i >= textes ? "n" : null }, c instanceof Node ? c : String(c)))))));
 }
