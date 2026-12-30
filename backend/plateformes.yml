@@ -17,6 +17,11 @@ plateformes:
     # Pas encore de vrai point de santé : cette route ne garantit pas que la base répond.
     api: { url: "https://api.zinafast.com/api/core/platform-info/", attendu: "contact_email" }
 
+  - id: sirago
+    nom: SiraGo
+    site: { url: "https://www.sirago.bf/", attendu: "<html" }
+    api: { url: "https://api.sirago.bf/health", attendu: '"status": "ok"' }
+
 seuils:
   echecs_avant_alerte: 2        # contrôles ratés de suite (1 par minute)
   lenteur_ms: 3000              # médiane sur 10 minutes

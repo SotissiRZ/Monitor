@@ -255,7 +255,7 @@ def test_journaux_page_par_page(monkeypatch):
 def test_base_partagee_entre_fils(base):
     with ThreadPoolExecutor(8) as fils:
         res = list(fils.map(lambda i: plateformes.lister(base) if i % 2 else base.etat("amorce"), range(4000)))
-    assert all(r is True or len(r) == 3 for r in res)
+    assert all(r is True or len(r) == len(config.PLATEFORMES_INITIALES) for r in res)
 
 
 def test_courbes(base):
@@ -318,7 +318,7 @@ def test_comparaison_et_barres(base):
         for i in range(5):
             mesure(base, T - i * 60, 1, 200, f"{pid}:site")
     g = courbes.comparer(base, T - 3600, T)["graphes"][0]
-    assert {s["nom"]: (s["stats"] or {}).get("moy") for s in g["series"]} == {"Ticket Roogo": None, "Discame": 200, "ZinaFast": 200}
+    assert {s["nom"]: (s["stats"] or {}).get("moy") for s in g["series"]} == {"Ticket Roogo": None, "Discame": 200, "ZinaFast": 200, "SiraGo": None}
     main.essais.clear()
     c = TestClient(main.app)
     assert c.get("/api/comparaison", params={"debut": T - 3600, "fin": T}).status_code == 401
@@ -462,3 +462,27 @@ def test_cle_enregistree_jamais_envoyee_ailleurs(monkeypatch):
     assert c.put("/api/plateformes/boutik", json={**f, "stats": ""}).status_code == 200
     assert main.base.un("SELECT cle_stats FROM plateformes WHERE id='boutik'") == ""
     c.delete("/api/plateformes/boutik")
+
+
+def test_page_anti_robots_n_est_pas_une_panne(base, monkeypatch):
+    vrai = httpx.AsyncClient
+    page = httpx.MockTransport(lambda r: httpx.Response(403, headers={"x-vercel-mitigated": "challenge"}))
+    monkeypatch.setattr(sondes, "client", lambda **kw: vrai(transport=page, **kw))
+    monkeypatch.setattr(securite, "client", lambda **kw: vrai(transport=page, **kw))
+    monkeypatch.setattr(securite, "_accepte_ancien_tls", lambda hote: False)
+    r = asyncio.run(sondes.controler("https://x.test/", "attendu"))
+    assert r["ok"] and r["code"] == 403 and "anti-robots" in r["detail"]
+    for i in range(config.SEUILS["echecs_avant_alerte"]):
+        base.ecrire("INSERT INTO mesures VALUES(?,?,?,?,?,?)", T - 60 * i, "zinafast:site", r["ok"], r["code"], r["ms"], r["detail"])
+    ouvertes = passe(base)
+    assert ouvertes["filtre:zinafast:site"]["gravite"] == "moyenne" and "panne:zinafast:site" not in ouvertes
+    mesure(base, T + 60, 1)
+    assert "filtre:zinafast:site" not in passe(base, T + 60)
+
+    # L'audit ne note pas la page anti-robots : le dernier résultat connu reste, une seule fois signalé.
+    ancien = [{"id": "entetes", "nom": "E", "ton": "moyenne", "court": "4 sur 6", "texte": "Manquants.", "corriger": ""}]
+    audit = asyncio.run(securite.auditer({"site": {"url": "https://x.test/"}, "api": None}))
+    assert {c["id"]: c["ton"] for c in audit}["entetes"] == "inconnu"
+    for _ in range(2):
+        ancien = [c for c in securite.completer(audit, ancien) if c["id"] == "entetes"]
+    assert ancien[0]["ton"] == "moyenne" and ancien[0]["texte"] == "Manquants. (dernier résultat connu)"

@@ -47,6 +47,13 @@ def _disponibilite(base, maintenant):
                              cible, maintenant - 600, n)
         if derniers and derniers[0]["ok"]:
             yield f"panne:{cible}", None
+            bloque = len(derniers) == n and all(d["ok"] and d["detail"] for d in derniers)
+            if bloque or not derniers[0]["detail"]:
+                yield f"filtre:{cible}", anomalie(
+                    p, "moyenne", f"{nom} n'est plus contrôlé", f"La protection anti-robots de l'hébergeur arrête Monitor — {reglages['url']}. "
+                    "Les visiteurs passent sans doute, mais une vraie panne ne serait pas vue ici.",
+                    "Ouvrir le site dans un navigateur pour vérifier. Si cela dure, "
+                    "autoriser Monitor dans le pare-feu de l'hébergeur (Vercel : Firewall, règle Bypass).") if bloque else None
         elif len(derniers) == n and not any(d["ok"] for d in derniers):
             yield f"panne:{cible}", anomalie(
                 p, "critique", f"{nom} ne répond plus", derniers[0]["detail"] + f" — {reglages['url']}",

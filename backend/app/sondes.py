@@ -19,16 +19,24 @@ def client(**kw):
     return httpx.AsyncClient(headers={"User-Agent": AGENT}, timeout=15, **kw)
 
 
+def filtre(r):
+    """Vercel ou Cloudflare a répondu à la place du site par sa page anti-robots."""
+    return "challenge" in (r.headers.get("x-vercel-mitigated"), r.headers.get("cf-mitigated"))
+
+
 async def controler(url, attendu=None):
     """Une visite complète (DNS + connexion + TLS + réponse)."""
     debut = time.perf_counter()
-    code, detail = 0, ""
+    code, detail, bloque = 0, "", False
     try:
         async with asyncio.timeout(20):
             async with client(follow_redirects=True) as c:
                 r = await c.get(url)
         code = r.status_code
-        if code >= 400:
+        bloque = filtre(r)
+        if bloque:
+            detail = "contrôle arrêté par la protection anti-robots de l'hébergeur"
+        elif code >= 400:
             detail = f"réponse HTTP {code}"
         elif attendu and attendu not in r.text:
             detail = "la page répond, mais son contenu n'est pas celui attendu"
@@ -36,7 +44,7 @@ async def controler(url, attendu=None):
         detail = "aucune réponse en moins de 20 s"
     except httpx.HTTPError as e:
         detail = f"connexion impossible ({type(e).__name__})"
-    return {"ok": not detail, "code": code, "ms": round((time.perf_counter() - debut) * 1000), "detail": detail}
+    return {"ok": bloque or not detail, "code": code, "ms": round((time.perf_counter() - debut) * 1000), "detail": detail}
 
 
 async def controler_avec_reprise(url, attendu=None):

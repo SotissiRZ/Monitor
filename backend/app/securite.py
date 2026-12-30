@@ -14,7 +14,7 @@ from urllib.parse import urljoin, urlsplit
 import httpx
 
 from .config import SEUILS
-from .sondes import client
+from .sondes import client, filtre
 
 FICHIERS = {
     **dict.fromkeys(("/.env", "/.env.local", "/.env.production", "/backend/.env"), re.compile(rb"(?m)^\s*(export\s+)?[A-Z][A-Z0-9_]{2,}\s*=")),
@@ -24,8 +24,8 @@ FICHIERS = {
     "/docker-compose.yml": re.compile(rb"(?m)^services:"),
 }
 DOCS = {
-    **dict.fromkeys(("/swagger/", "/api/docs/", "/docs", "/redoc/"), re.compile(rb"(?i)swagger-ui|redoc")),
-    **dict.fromkeys(("/openapi.json", "/api/schema/"), re.compile(rb"(?i)\"?openapi\"?\s*:")),
+    **dict.fromkeys(("/swagger/", "/api/docs/", "/api/docs", "/docs", "/redoc/"), re.compile(rb"(?i)swagger-ui|redoc")),
+    **dict.fromkeys(("/openapi.json", "/api/schema/", "/api/schema"), re.compile(rb"(?i)\"?openapi\"?\s*:")),
 }
 DIAGNOSTIC = {
     **dict.fromkeys(("/api/version/", "/version", "/debug", "/info"), re.compile(rb"(?i)keys_detected|api_key|secret_key|database_url|password")),
@@ -267,9 +267,15 @@ CONTROLES = (
 )
 
 
+async def _refuser_filtre(r):
+    if filtre(r):  # sinon on noterait la page anti-robots à la place du site
+        raise ValueError("page anti-robots")
+
+
 async def auditer(p):
     limite = httpx.Limits(max_connections=6)  # rester discret : un audit ne doit pas ressembler à une attaque
     async with client(follow_redirects=False, limits=limite) as c:
+        c.event_hooks = {"response": [_refuser_filtre]}
         async def un(cle, nom, f):
             try:
                 async with asyncio.timeout(60):
@@ -278,6 +284,14 @@ async def auditer(p):
                 r = resultat("inconnu", "Inconnu", "Contrôle impossible pour le moment, nouvel essai dans une heure.")
             return {"id": cle, "nom": nom, **r}
         return await asyncio.gather(*(un(*x) for x in CONTROLES))
+
+
+def completer(nouveaux, anciens):
+    """Contrôle impossible cette fois : garder le dernier résultat connu, pour ne pas gonfler la note."""
+    connus = {c["id"]: c for c in anciens or [] if c["ton"] != "inconnu"}
+    suffixe = " (dernier résultat connu)"
+    return [{**connus[c["id"]], "texte": connus[c["id"]]["texte"].removesuffix(suffixe) + suffixe}
+            if c["ton"] == "inconnu" and c["id"] in connus else c for c in nouveaux]
 
 
 def _echeance(cle, nom, jours, seuil, ton_seuil, grave, corriger):

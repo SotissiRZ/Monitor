@@ -1,6 +1,7 @@
 import { badge, carte, entete, indicateur, monogramme, vide } from "../composants.js";
-import { el } from "../dom.js";
+import { el, pastille } from "../dom.js";
 import { etat, ORDRE } from "../etat.js";
+import { icone } from "../icones.js";
 
 export const tonNote = n => n === null ? "inconnu" : n >= 90 ? "ok" : n >= 70 ? "moyenne" : "critique";
 const aCorriger = p => p.securite.controles.filter(c => ORDRE.includes(c.ton)).sort((a, b) => ORDRE.indexOf(a.ton) - ORDRE.indexOf(b.ton));
@@ -15,6 +16,44 @@ export function ficheSecurite(p) {
   if (!controles.length) return vide("inconnu", "Audit en cours", "Résultats dans moins d'une minute.");
   return [jauge(note), pb.length > 0 && el("ul", { class: "controles" }, pb.map(c => ligne(c, c.court, c.nom))),
     el("details", { class: "bons", open: pb.length ? null : "" }, el("summary", {}, `${bons.filter(c => c.ton === "ok").length} contrôles réussis`), el("ul", { class: "controles" }, bons.map(c => ligne(c, c.court, c.nom))))];
+}
+
+const FAMILLES = [
+  ["Fuites de données", "cle", ["fichiers", "cles", "debug", "sources", "versions", "diagnostic"]],
+  ["Accès", "securite", ["admin", "docs", "cors", "cookies"]],
+  ["Connexion et navigateur", "cadenas", ["https", "chiffrement", "certificat", "entetes"]],
+  ["Domaine et protection", "globe", ["domaine", "courriel", "parefeu"]],
+  ["Logiciels", "reglages", ["django"]],
+];
+let seulement = false;  // garde le filtre quand la page se rafraîchit
+
+// Un contrôle réussi reste discret ; seul ce qui demande une action est coloré.
+function matrice(ps, modele) {
+  const connus = FAMILLES.flatMap(f => f[2]), autres = modele.filter(m => !connus.includes(m.id)).map(m => m.id);
+  const lire = (p, id) => p.securite.controles.find(c => c.id === id), pb = c => c && ORDRE.includes(c.ton);
+  const case_ = (p, id) => {
+    const c = lire(p, id);
+    return el("td", { class: pb(c) ? `pb ${c.ton}` : null }, !c ? el("span", { class: "doux" }, "—")
+      : el("a", { href: `#/site/${p.id}/securite`, title: c.texte, class: `case ${c.ton}` }, pastille(c.ton), c.court));
+  };
+  const corps = () => [...FAMILLES, ["Autres", "reglages", autres]].flatMap(([nom, ico, ids]) => {
+    const presents = ids.map(id => modele.find(m => m.id === id)).filter(Boolean), n = presents.reduce((a, m) => a + ps.filter(p => pb(lire(p, m.id))).length, 0);
+    const vus = presents.filter(m => !seulement || ps.some(p => pb(lire(p, m.id))));
+    return vus.length ? [el("tbody", {}, el("tr", { class: "famille" }, el("th", { scope: "rowgroup", colspan: ps.length + 1 },
+      el("span", {}, icone(ico), nom, el("small", {}, n ? `${n} à corriger` : "Tout est bon")))),
+      vus.map(m => el("tr", {}, el("th", { scope: "row" }, m.nom), ps.map(p => case_(p, m.id)))))] : [];
+  });
+  const tete = el("thead", {}, el("tr", {}, el("th", { scope: "col" }, "Contrôle"), ps.map(p => el("th", { scope: "col" }, el("a", { class: "identite", href: `#/site/${p.id}/securite` },
+    monogramme(p), el("span", {}, el("strong", {}, p.nom), el("span", { class: "doux" }, p.securite.note === null ? "en attente" : `${p.securite.note}/100`)))))));
+  const table = el("table", { class: "matrice" });
+  const boutons = [["Tous", false], ["À corriger", true]].map(([t, v]) => el("button", { onclick: () => { seulement = v; dessiner(); } }, t));
+  function dessiner() {
+    boutons.forEach((b, i) => b.setAttribute("aria-pressed", String(seulement === (i === 1))));
+    const lignes = corps();
+    table.replaceChildren(tete, ...(lignes.length ? lignes : [el("tbody", {}, el("tr", {}, el("td", { colspan: ps.length + 1 }, vide("ok", "Rien à corriger"))))]));
+  }
+  dessiner();
+  return carte("Tous les contrôles", el("div", { class: "defile" }, table), "", el("div", { class: "groupe" }, boutons));
 }
 
 export function monter(z) {
@@ -40,11 +79,6 @@ export function monter(z) {
         el("span", { class: "doux" }, aCorriger(p).length ? `${aCorriger(p).length} point(s) à corriger` : "Rien à corriger")))),
       ...(groupes.size ? [carte("À corriger, par ordre d'importance", el("ul", { class: "controles" }, [...groupes.values()].map(({ c, sites }) => el("li", {}, badge(c.ton, { critique: "Critique", haute: "Haute", moyenne: "Moyenne" }[c.ton]),
         el("div", {}, el("strong", {}, c.nom), sites.map(([p, x]) => el("span", { class: "doux" }, `${p.nom} : ${x.texte}`)), el("span", {}, el("b", {}, "À faire "), c.corriger))))))] : []),
-      carte("Tous les contrôles", el("div", { class: "defile" }, el("table", { class: "matrice" },
-        el("thead", {}, el("tr", {}, ["Contrôle", ...ps.map(p => p.nom)].map(t => el("th", { scope: "col" }, t)))),
-        el("tbody", {}, modele.map(m => el("tr", {}, el("th", { scope: "row" }, m.nom), ps.map(p => {
-          const c = p.securite.controles.find(x => x.id === m.id);
-          return el("td", { title: c?.texte ?? null }, c ? badge(c.ton, c.court) : "—");
-        }))))))));
+      matrice(ps, modele));
   };
 }

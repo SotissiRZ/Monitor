@@ -55,7 +55,7 @@ async def hygiene(p):
     for genre in ("site", "api"):
         if p[genre]:
             base.poser(f"certificat:{p['id']}:{genre}", await sondes.jours_certificat(p[genre]["url"]))
-    base.poser(f"controles:{p['id']}", await securite.auditer(p))
+    base.poser(f"controles:{p['id']}", securite.completer(await securite.auditer(p), base.etat(f"controles:{p['id']}")))
     age = base.un("SELECT ts FROM etats WHERE cle=?", f"domaine:{p['id']}") or 0
     if time.time() - age > 86000:
         jours = await sondes.jours_domaine(urlsplit(p["site"]["url"]).hostname)

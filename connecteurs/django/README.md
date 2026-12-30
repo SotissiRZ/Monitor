@@ -15,6 +15,7 @@ Donne à Monitor le nombre d'utilisateurs, d'inscriptions, de connexions et l'ac
 | Ticket Roogo | `backend/billetix/` | `{"Commandes": "orders.Order", "Événements": "events.Event"}` |
 | Discame | `backend/config/` | `{"Messages reçus": "inbox.ContactMessage", "Paiements": "billing.Payment"}` |
 | ZinaFast | `backend/config/` | `{"Rendez-vous": "appointments.Appointment", "Commandes": "orders.Order", "Salons": "salons.Salon"}` |
+| SiraGo | `backend/config/` | `{"Courses": "rides.Ride", "Chauffeurs": "drivers.DriverProfile"}` |
 
 4. Créer une clé avec `python -c "import secrets; print(secrets.token_urlsafe(32))"` et l'ajouter au service backend du site sous le nom `MONITOR_CLE`. Une clé différente par site.
 5. Déployer, puis dans Monitor : « Modifier » le site, Options, saisir l'adresse `https://api.…/api/monitor/stats/` et la clé.
