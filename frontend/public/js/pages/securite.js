@@ -1,5 +1,5 @@
 import { envoyer } from "../api.js";
-import { copier, anneau, annoncer, badge, carte, entete, indicateur, monogramme, puceSite, segments, vide } from "../composants.js";
+import { copier, anneau, annoncer, badge, carte, couleurSite, entete, indicateur, monogramme, puceSite, resoudre, segments, vide } from "../composants.js";
 import { el, pastille, pluriel } from "../dom.js";
 import { etat, GRAVITES, ORDRE } from "../etat.js";
 import { icone } from "../icones.js";
@@ -7,7 +7,7 @@ import { icone } from "../icones.js";
 export const tonNote = n => n === null ? "inconnu" : n >= 90 ? "ok" : n >= 70 ? "moyenne" : "critique";
 const aCorriger = p => p.securite.controles.filter(c => ORDRE.includes(c.ton)).sort((a, b) => ORDRE.indexOf(a.ton) - ORDRE.indexOf(b.ton));
 const brut = c => c.texte.replace(" (dernier résultat connu)", "");
-const ligne = (c, tete, titre) => el("li", {}, badge(c.ton, tete), el("div", {}, el("strong", {}, titre), el("span", { class: "doux" }, c.texte), c.corriger && el("p", { class: "correction" }, el("b", {}, "À faire "), c.corriger), c.technique && el("p", { class: "technique" }, `Pour votre développeur : ${c.technique}`)));
+const ligne = (c, tete, titre, pid) => el("li", {}, badge(c.ton, tete), el("div", {}, el("strong", {}, titre), el("span", { class: "doux" }, c.texte), c.corriger && el("p", { class: "correction" }, el("b", {}, "À faire "), c.corriger), c.technique && el("p", { class: "technique" }, `Pour votre développeur : ${c.technique}`)), pid && resoudre(pid, `securite:${c.id}:${pid}`));
 
 const appreciation = n => n === null ? "En attente" : n >= 90 ? "Très bonne" : n >= 70 ? "Correcte" : "Insuffisante";
 
@@ -15,7 +15,7 @@ const appreciation = n => n === null ? "En attente" : n >= 90 ? "Très bonne" : 
 export function ficheSecurite(p) {
   const { controles, note } = p.securite, pb = aCorriger(p), bons = controles.filter(c => !pb.includes(c));
   if (!controles.length) return vide("inconnu", "Vérification en cours", "Résultats dans moins d'une minute.");
-  return [el("div", { class: "note" }, anneau(note, tonNote(note)), el("div", {}, el("strong", {}, `Protection : ${appreciation(note).toLowerCase()}`), el("span", { class: "doux" }, pb.length ? `${pluriel(pb.length, "point")} à corriger sur ${controles.length} vérifiés` : `Les ${controles.length} points vérifiés sont bons`))), pb.length > 0 && el("ul", { class: "controles" }, pb.map(c => ligne(c, c.court, c.nom))),
+  return [el("div", { class: "note" }, anneau(note, tonNote(note)), el("div", {}, el("strong", {}, `Protection : ${appreciation(note).toLowerCase()}`), el("span", { class: "doux" }, pb.length ? `${pluriel(pb.length, "point")} à corriger sur ${controles.length} vérifiés` : `Les ${controles.length} points vérifiés sont bons`))), pb.length > 0 && el("ul", { class: "controles" }, pb.map(c => ligne(c, c.court, c.nom, p.id))),
     el("details", { class: "bons", open: pb.length ? null : "" }, el("summary", {}, `Voir ${pluriel(bons.length, "autre point vérifié", "autres points vérifiés")}`), el("ul", { class: "controles" }, bons.map(c => ligne(c, c.court, c.nom))))];
 }
 
@@ -99,8 +99,8 @@ export function monter(z) {
       el("div", { class: "grille notes" }, ps.map(p => el("a", { class: "carte", href: `#/site/${p.id}/securite` }, anneau(p.securite.note, tonNote(p.securite.note)),
         el("div", {}, el("strong", {}, p.nom), el("span", {}, appreciation(p.securite.note)), el("span", { class: "doux" }, p.securite.note === null ? "Première vérification en cours" : aCorriger(p).length ? `${pluriel(aCorriger(p).length, "point")} à corriger` : "Rien à corriger"))))),
       ...(groupes.size ? [carte("À corriger, par ordre d'importance", el("ul", { class: "controles" }, [...groupes.values()].map(({ c, sites }) => el("li", {}, badge(c.ton, GRAVITES[c.ton]),
-        el("div", {}, el("strong", {}, c.nom), sites.length > 1 && sites.every(([, x]) => brut(x) === brut(c)) ? [el("span", { class: "doux" }, brut(c)), el("div", { class: "puces" }, sites.map(([p]) => puceSite(p)))]
-          : el("ul", { class: "touches" }, sites.map(([p, x]) => el("li", {}, puceSite(p), el("span", { class: "doux" }, x.texte)))), el("p", { class: "correction" }, el("b", {}, "À faire "), c.corriger))))))] : []),
+        el("div", {}, el("strong", {}, c.nom), sites.length > 1 && sites.every(([, x]) => brut(x) === brut(c)) ? [el("span", { class: "doux" }, brut(c)), el("div", { class: "puces" }, el("span", { class: "doux" }, "Résoudre pour :"), sites.map(([p]) => el("a", { class: "puce", title: `Résoudre pour ${p.nom}`, href: `#/resoudre/${p.id}/${encodeURIComponent(`securite:${c.id}:${p.id}`)}` }, el("i", { style: { background: couleurSite(p) } }), p.nom)))]
+          : el("ul", { class: "touches" }, sites.map(([p, x]) => el("li", {}, puceSite(p), el("span", { class: "doux" }, x.texte, " ", sites.length > 1 && el("a", { href: `#/resoudre/${p.id}/${encodeURIComponent(`securite:${c.id}:${p.id}`)}` }, "Résoudre"))))), el("p", { class: "correction" }, el("b", {}, "À faire "), c.corriger)), sites.length === 1 && resoudre(sites[0][0].id, `securite:${c.id}:${sites[0][0].id}`)))))] : []),
       ...ps.filter(p => !p.preuve).map(p => carte(null, el("div", { class: "ligne" }, el("p", {}, el("b", {}, p.nom), " : une partie seulement des points est vérifiée."), el("a", { href: `#/site/${p.id}/securite` }, "Tout vérifier")))),
       matrice(ps, modele));
   };

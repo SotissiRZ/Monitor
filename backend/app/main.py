@@ -3,7 +3,7 @@ import logging
 import secrets
 import sqlite3
 import time
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
@@ -28,6 +28,20 @@ memoire = railway.Memoire()
 simultanees = asyncio.Semaphore(50)
 marche = {"cycle": time.time(), "internet": True}
 _cache = {}
+_en_cours = set()
+
+
+@contextmanager
+def seul(travail):
+    """Faux si ce travail tourne déjà : deux vérifications en même temps feraient bloquer Monitor par l'hébergeur."""
+    if travail in _en_cours:
+        yield False
+        return
+    _en_cours.add(travail)
+    try:
+        yield True
+    finally:
+        _en_cours.discard(travail)
 
 
 # ---------- Surveillance ----------
@@ -53,6 +67,12 @@ async def cycle_sondes():
 
 
 async def hygiene(p):
+    with seul(f"audit:{p['id']}") as libre:
+        if libre:
+            await _hygiene(p)
+
+
+async def _hygiene(p):
     for genre in ("site", "api"):
         if p[genre]:
             base.poser(f"certificat:{p['id']}:{genre}", await sondes.jours_certificat(p[genre]["url"]))
@@ -90,6 +110,12 @@ async def cycle_railway():
 
 
 async def relever_railway(p):
+    with seul(f"railway:{p['id']}") as libre:
+        if libre:
+            await _relever_railway(p)
+
+
+async def _relever_railway(p):
     pid = p["id"]
     try:
         jeton = plateformes.jeton(base, pid)
@@ -557,6 +583,7 @@ def etat(compte: Compte):
                        for c, _, g, r in plateformes.adresses(p)],
             "courbe": tendance(f"{pid}:site"),
             "certificat": min(certificats) if certificats else None, "domaine": plateformes.jours_domaine(base, p),
+            "verifie": base.un("SELECT ts FROM etats WHERE cle=?", f"controles:{pid}"),
             "echeance": p["echeance"], "date_a_saisir": suivis.date_a_saisir(base, p),
             "pages": [{**x, "dernier": derniere(c), "h24": dispo(c, 1), "barre": barre(c, 24, 3600)}
                       for x in suivis.pages(base, pid) for c in [suivis.cible(x)]],
@@ -867,6 +894,65 @@ def supprimer(pid: str, compte: Compte):
     plateformes.supprimer(base, pid)
     memoire.evenements.pop(pid, None)
     return {"ok": True}
+
+
+class Point(BaseModel):
+    cle: str = Field(min_length=1, max_length=200)
+
+
+async def reauditer(p):
+    await hygiene(p)
+    alertes.appliquer(base, list(alertes.evaluer(base, memoire)))
+
+
+@app.post("/api/plateformes/{pid}/verifier")
+async def verifier(pid: str, point: Point, taches: BackgroundTasks, compte: Compte):
+    """« Vérifier maintenant » : refait la seule mesure utile à ce problème, puis dit s'il est réglé."""
+    p = mien(pid, compte)
+    limiter(f"verifier:{compte['id']}", 20, 900)
+    genre, _, suite = point.cle.partition(":")
+    controle = suite.partition(":")[0] if genre == "securite" else None
+    genre = controle if controle in ("certificat", "domaine", "django") else genre
+
+    if genre == "securite":
+        if f"audit:{pid}" not in _en_cours:
+            limiter(f"audit:{pid}", 3, 3600, "Ce site vient d'être vérifié plusieurs fois. Réessayez dans une heure : "
+                    "trop de demandes le feraient bloquer par son hébergeur.")
+            taches.add_task(reauditer, p)
+        return {"etat": "en_cours"}
+
+    texte = ""
+    if genre in ("panne", "filtre", "lenteur", "instable"):
+        adresses = {c: r for c, _, _, r in plateformes.adresses(p)} | {suivis.cible(x): x for x in suivis.pages(base, pid)}
+        if suite not in adresses:
+            raise HTTPException(404, "Cette adresse n'est plus surveillée.")
+        r = await sondes.controler_avec_reprise(adresses[suite]["url"], adresses[suite]["attendu"])
+        if not r["ok"] and not await sondes.internet_ok():
+            raise HTTPException(503, "Monitor n'a plus accès à Internet : impossible de vérifier pour le moment.")
+        enregistrer(int(time.time()), suite, r)
+        texte = f"Réponse en {r['ms']} ms." if r["ok"] and not r["detail"] else r["detail"]
+    elif genre == "certificat":
+        for g in ("site", "api"):
+            if p[g] and (j := await sondes.jours_certificat(p[g]["url"])) is not None:
+                base.poser(f"certificat:{pid}:{g}", j)
+    elif genre == "domaine":
+        if (j := await sondes.jours_domaine(urlsplit(p["site"]["url"]).hostname)) is not None:
+            base.poser(f"domaine:{pid}", j)
+    elif genre in ("source_stats", "admins", "inscriptions", "paiements", "django"):
+        if p["stats"]:
+            await relever_stats(p)
+            texte = base.etat(f"source_stats:{pid}", {"erreur": ""})["erreur"]
+    elif p["jeton"] and genre != "tache":
+        await relever_railway(p)
+        texte = base.etat(f"source:{pid}", {"erreur": ""})["erreur"]
+
+    alertes.appliquer(base, list(alertes.evaluer(base, memoire)))
+    if controle:
+        ton = next((c["ton"] for c in securite.bilan(base, p)["controles"] if c["id"] == controle), "inconnu")
+        etat = {"ok": "regle", "inconnu": "inconnu"}.get(ton, "reste")
+    else:
+        etat = "reste" if base.un("SELECT 1 FROM alertes WHERE cle=? AND plateforme=? AND fin IS NULL", point.cle, pid) else "regle"
+    return {"etat": etat, "texte": texte}
 
 
 @app.post("/api/alertes/{aid}/acquitter")

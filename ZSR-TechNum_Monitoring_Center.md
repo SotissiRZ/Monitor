@@ -141,6 +141,12 @@ Règles d'envoi :
 - **Pas de faux rétablissement** : sans donnée récente, l'alerte reste ouverte.
 - **Aucun blocage automatique.** Le moniteur informe, la décision reste humaine.
 
+### Résoudre un problème
+
+- **Un guide par problème.** Toute alerte et tout contrôle de sécurité a le sien : un test échoue si l'un d'eux est oublié ([guides.js](frontend/public/js/guides.js), [attaques.js](frontend/public/js/attaques.js)).
+- **« Vérifier maintenant » refait la seule mesure utile**, puis dit si c'est réglé. La recherche de failles, seule à envoyer plusieurs demandes, reste lente et limitée à 3 par heure et par site, pour ne pas faire bloquer Monitor.
+- **Monitor guide, il ne modifie rien.** Les corrections en un clic (Railway, Cloudflare) et l'aide d'une IA viendront ensuite, toujours avec l'accord de la personne.
+
 ## 6. Le tableau de bord
 
 Un menu, toujours visible à gauche (derrière un bouton sur téléphone), mène à chaque page. Il liste aussi les sites, avec leur état et leur temps de réponse.
@@ -151,6 +157,8 @@ Un menu, toujours visible à gauche (derrière un bouton sur téléphone), mène
 | **Incidents** | Alertes en cours avec l'action à mener, historique sur 30 jours, filtres par type et par site |
 | **Utilisateurs et trafic** | Comptes, inscriptions, connexions, visiteurs et requêtes, au total et par site |
 | **Sécurité** | Note sur 100 par site, corrections à faire par ordre d'importance, tableau de tous les contrôles |
+| **Résoudre** | Ouverte depuis chaque problème, la cloche et les e-mails : ce qui se passe, les étapes selon l'hébergeur, un message prêt pour le développeur, et « Vérifier maintenant » |
+| **Que faire si…** | 43 guides sur les attaques et failles les plus connues, avec recherche. Chacun dit si Monitor le détecte, en voit des indices ou ne le voit pas |
 | **Compte** (rond en haut à droite) | Mon profil, Réglages, thème, quitter |
 | **Réglages** | Connexions à brancher, test des alertes, sites surveillés, seuils |
 | **Page d'un site** | Disponibilité sur 30 jours, puis quatre onglets : performances, utilisateurs et trafic, sécurité, incidents |

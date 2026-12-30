@@ -27,12 +27,22 @@ Ouvrir <http://localhost:8080> et se connecter avec l'adresse `COMPTE_ADMIN` et 
 
 ## Mettre en ligne sur Railway
 
-1. Pousser ce dépôt sur GitHub (privé), puis créer un projet Railway.
-2. **Service `backend`** : Root Directory `/backend`. Ajouter un volume monté sur `/data`. Variables : celles de `backend/.env.example`, plus `PORT=8000`. Ne pas générer de domaine.
-3. **Service `frontend`** : Root Directory `/frontend`. Variable `BACKEND_URL=http://${{backend.RAILWAY_PRIVATE_DOMAIN}}:8000`. Générer un domaine.
-4. Renseigner `ADRESSE_PUBLIQUE` avec ce domaine sur le backend, puis ouvrir le site et suivre « Administration du service » dans « Réglages ».
+Le projet est décrit dans [.railway/railway.ts](.railway/railway.ts) : deux services, un disque sur `/data` et ses sauvegardes. Il faut un compte Railway Hobby relié à GitHub et le CLI `railway`.
 
-Garder **une seule instance** du backend : deux enverraient les alertes en double.
+```powershell
+npm install --prefix .railway
+railway login
+railway init --name monitor
+railway config plan     # montre ce qui serait créé, sans rien changer
+railway config apply    # crée le projet, après confirmation
+railway domain --service frontend
+```
+
+1. Dans Railway, service `backend` > Variables, saisir les secrets : `MOT_DE_PASSE` (nouveau, à conserver), `COMPTE_ADMIN`, `BREVO_API_KEY`, `ALERTE_EMAIL_DE`, `SIGNE_DE_VIE_URL`. Le premier déploiement échoue tant que les deux premiers manquent : c'est voulu.
+2. Redéployer le `backend` après la création du domaine : `ADRESSE_PUBLIQUE` le reprend toute seule.
+3. Se connecter, ouvrir « Réglages » et envoyer un essai.
+
+Le `backend` n'a pas de domaine : seul le `frontend` est public. Garder **une seule instance** du `backend` : deux enverraient les alertes en double. Chaque redéploiement du `backend` coupe la surveillance quelques instants, à cause du disque.
 
 | À brancher | Comment |
 |---|---|

@@ -4,6 +4,7 @@ import { $, duree, el, heure, pastille, pct } from "./dom.js";
 import { etat, GRAVITES } from "./etat.js";
 import { ouvrirFiche } from "./fiche.js";
 import { placerBulle } from "./graphique.js";
+import { guideDe } from "./guides.js";
 import { icone } from "./icones.js";
 
 // Champ de mot de passe avec un œil pour vérifier ce qu'on tape.
@@ -45,6 +46,9 @@ export function barreDispo(tranches, libelle, parJour) {
   })));
 }
 
+// Ouvre les étapes propres à ce problème. Rien si aucun guide n'existe.
+export const resoudre = (pid, cle) => guideDe(cle) && el("a", { class: "bouton resoudre", href: `#/resoudre/${pid}/${encodeURIComponent(cle)}` }, "Résoudre");
+
 const phrase = t => t[0].toUpperCase() + t.slice(1);
 export function carteAlerte(a) {
   return el("article", { class: `alerte ${a.gravite}` }, pastille(a.gravite), el("div", {},
@@ -52,9 +56,9 @@ export function carteAlerte(a) {
     el("p", { class: "doux" }, `${GRAVITES[a.gravite]} · depuis ${duree(etat.donnees.maintenant - a.debut)}${a.acquittee ? " · pris en charge" : ""}`),
     a.detail && el("p", { class: "doux" }, phrase(a.detail)),
     a.action && el("p", { class: "correction" }, el("b", {}, "À faire "), a.action)),
-    a.gravite !== "info" && !a.acquittee && el("button", { title: "Arrête les rappels par e-mail", onclick: async () => {
+    el("div", { class: "groupe" }, resoudre(a.plateforme, a.cle), a.gravite !== "info" && !a.acquittee && el("button", { title: "Arrête les rappels par e-mail", onclick: async () => {
       await envoyer("POST", `/api/alertes/${a.id}/acquitter`); etat.recharger();
-    } }, "Je m'en occupe"));
+    } }, "Je m'en occupe")));
 }
 
 // Historique compact : l'heure, ce qui s'est passé, la durée.
@@ -108,7 +112,7 @@ export const codeMesure = p => `<script defer src="${etat.donnees.adresse_publiq
 
 const CLE_CF = "https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=" + encodeURIComponent('[{"key":"zone","type":"read"},{"key":"analytics","type":"read"}]') + "&accountId=*&zoneId=all&name=Monitor";
 const vers = (url, texte) => el("a", { class: "externe", href: url, target: "_blank", rel: "noopener noreferrer" }, texte, icone("externe"));
-const etapes = (...l) => el("ol", { class: "etapes" }, l.filter(Boolean).map(t => el("li", {}, el("span", {}, t))));
+export const etapes = (...l) => el("ol", { class: "etapes" }, l.filter(Boolean).map(t => el("li", {}, el("span", {}, t))));
 
 function saisirCle(p) {
   const champ = el("input", { type: "password", required: "", maxlength: 300, autocomplete: "off", "aria-label": "Clé Cloudflare", placeholder: "Collez la clé ici" });

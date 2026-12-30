@@ -7,7 +7,7 @@ import html
 import statistics
 import time
 from collections import Counter
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import httpx
 
@@ -305,7 +305,8 @@ def message(a):
     if a["a_envoyer"] == "fin":
         return f"✅ C'EST RÉGLÉ — {a['titre']} (durée : {duree(a['fin'] - a['debut'])})"
     tete = f"{ICONES[a['gravite']]} {MOTS[a['gravite']]}" + (" (rappel)" if a["a_envoyer"] == "rappel" else "")
-    return f"{tete} — {a['titre']}\n{a['detail']}\n➡️ À faire : {a['action']}"
+    return f"{tete} — {a['titre']}\n{a['detail']}\n➡️ À faire : {a['action']}"\
+        + (f"\n🔧 Les étapes : {ADRESSE_PUBLIQUE}/#/resoudre/{a['plateforme']}/{quote(a['cle'], safe='')}" if ADRESSE_PUBLIQUE else "")
 
 
 def email_configure():

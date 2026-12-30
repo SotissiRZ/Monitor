@@ -7,6 +7,7 @@ import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 
 os.environ.update(MOT_DE_PASSE="mot-de-passe-de-test", COMPTE_ADMIN="admin@test.fr", BREVO_API_KEY="", ALERTE_EMAIL_DE="")
 import tempfile
@@ -1028,3 +1029,71 @@ def test_photo_de_profil(sans_reseau):
     a.post("/api/compte/supprimer", json={"mot_de_passe": "cinq-girafes-bleues"})
     assert main.base.un("SELECT COUNT(*) FROM photos") == 0
     assert a.get("/api/compte/photo").status_code == 401
+
+
+def test_verifier_maintenant(sans_reseau, monkeypatch):
+    c, base, t = client(), main.base, int(time.time())
+    base.ecrire("DELETE FROM mesures WHERE cible='zinafast:site'")
+    for i in (90, 30):
+        mesure(base, t - i, 0)
+    assert "panne:zinafast:site" in passe(base, t)
+    verifier = lambda cle, pid="zinafast": c.post(f"/api/plateformes/{pid}/verifier", json={"cle": cle})  # noqa: E731
+    r = verifier("panne:zinafast:site")
+    assert r.json() == {"etat": "regle", "texte": "Réponse en 5 ms."}
+    assert not base.lire("SELECT 1 FROM alertes WHERE cle='panne:zinafast:site' AND fin IS NULL")
+    assert verifier("panne:discame:site").status_code == 404  # adresse d'un autre site
+
+    audits = []
+
+    async def hygiene(p):
+        audits.append(p["id"])
+    monkeypatch.setattr(main, "hygiene", hygiene)
+    codes = [verifier("securite:entetes:zinafast").status_code for _ in range(4)]
+    assert codes == [200, 200, 200, 429] and audits == ["zinafast"] * 3  # discret : pas de rafale vers l'hébergeur
+
+    autre = client("verif@test.fr", "cinq-girafes-bleues")
+    assert autre.post("/api/plateformes/zinafast/verifier", json={"cle": "panne:zinafast:site"}).status_code == 404
+
+
+def test_un_seul_audit_a_la_fois():
+    with main.seul("x") as a, main.seul("x") as b:
+        assert a and not b
+    with main.seul("x") as encore:
+        assert encore
+
+
+def test_chaque_probleme_a_son_guide():
+    """Une alerte ou un contrôle ajouté plus tard sans guide fait échouer ce test."""
+    racine = Path(__file__).parents[2]
+    lire = lambda f: (racine / f).read_text(encoding="utf-8")  # noqa: E731
+    cles = lambda f: set(re.findall(r"^  \"?([\w-]+)\"?: \{$", lire(f), re.M))  # noqa: E731
+    guides, attaques = cles("frontend/public/js/guides.js"), cles("frontend/public/js/attaques.js")
+    code = lire("backend/app/alertes.py")
+    alertes_connues = set(re.findall(r'(?:yield |cle = |, )f"(\w+):\{', code)) - {"securite", "stats", "mesure"} | {"cpu", "memoire", "disque"}
+    controles = {i for i, *_ in securite.CONTROLES} | {"certificat", "domaine", "django"}
+    assert len(alertes_connues) >= 18
+    assert not (alertes_connues | controles) - guides
+    assert len(attaques) >= 30
+    liens = set(re.findall(r'"([\w-]+)"', " ".join(re.findall(r"voir: \[(.*?)\]", lire("frontend/public/js/guides.js")))))
+    assert liens and not liens - attaques
+
+
+def test_verifier_un_site_toujours_en_panne(sans_reseau, monkeypatch):
+    internet = True
+
+    async def panne(url, attendu=None):
+        return {"ok": False, "code": 503, "ms": 5, "detail": "réponse HTTP 503"}
+
+    async def internet_ok():
+        return internet
+    monkeypatch.setattr(sondes, "controler_avec_reprise", panne)
+    monkeypatch.setattr(sondes, "internet_ok", internet_ok)
+    c, t = client(), int(time.time())
+    main.base.ecrire("DELETE FROM mesures WHERE cible='zinafast:site'")
+    mesure(main.base, t - 30, 0)
+    verifier = lambda: c.post("/api/plateformes/zinafast/verifier", json={"cle": "panne:zinafast:site"})  # noqa: E731
+    assert verifier().json() == {"etat": "reste", "texte": "réponse HTTP 503"}
+    avant = main.base.un("SELECT COUNT(*) FROM mesures")
+    internet = False  # panne de Monitor, pas du site : rien n'est enregistré contre lui
+    assert verifier().status_code == 503
+    assert main.base.un("SELECT COUNT(*) FROM mesures") == avant

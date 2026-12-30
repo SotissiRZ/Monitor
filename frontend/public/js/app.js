@@ -10,14 +10,16 @@ import { afficherAccueil, jetonLien } from "./pages/accueil.js";
 import { monter as apercu } from "./pages/apercu.js";
 import { bienvenue } from "./pages/bienvenue.js";
 import { monter as audience } from "./pages/audience.js";
+import { monter as guides } from "./pages/guides.js";
 import { monter as incidents } from "./pages/incidents.js";
 import { monter as profil } from "./pages/profil.js";
 import { monter as rapport } from "./pages/rapport.js";
 import { monter as reglages } from "./pages/reglages.js";
+import { monter as resoudre } from "./pages/resoudre.js";
 import { monter as securite } from "./pages/securite.js";
 import { monter as site } from "./pages/site.js";
 
-const PAGES = { "": ["Vue d'ensemble", "apercu", apercu], audience: ["Visiteurs", "audience", audience], incidents: ["Incidents", "incidents", incidents], securite: ["Sécurité", "securite", securite], reglages: ["Réglages", "reglages", reglages], profil: ["Mon profil", "", profil] };
+const PAGES = { "": ["Vue d'ensemble", "apercu", apercu], audience: ["Visiteurs", "audience", audience], incidents: ["Incidents", "incidents", incidents], securite: ["Sécurité", "securite", securite], guides: ["Que faire si…", "aide", guides], reglages: ["Réglages", "reglages", reglages], profil: ["Mon profil", "", profil] };
 let maj = null, coupure = "";
 
 const route = () => location.hash.replace(/^#\/?/, "").split("/").map(decodeURIComponent);
@@ -41,7 +43,7 @@ function volet(nom) {
 // Le chiffre ne compte que le nouveau : ouvrir la liste marque tout comme vu, sur cet appareil. Un problème qui s'aggrave redevient nouveau.
 function rendreCloche() {
   const lignes = [
-    ...reelles().map(a => [a.gravite, a.titre, `${GRAVITES[a.gravite]} · depuis ${duree(etat.donnees.maintenant - a.debut)}`, "#/incidents", `${a.id}:${a.gravite}`]),
+    ...reelles().map(a => [a.gravite, a.titre, `${GRAVITES[a.gravite]} · depuis ${duree(etat.donnees.maintenant - a.debut)}`, `#/resoudre/${a.plateforme}/${encodeURIComponent(a.cle)}`, `${a.id}:${a.gravite}`]),
     ...[{ nom: "Alertes par e-mail", ...courriels() }, ...administration().slice(1)].filter(b => b.ton === "critique").map(b => ["moyenne", b.nom, b.texte, "#/reglages", b.nom])];
   const cles = lignes.map(l => l[4]), connues = JSON.parse(localStorage.getItem("vues") || "[]");
   const vues = $("notifs-menu").hidden ? connues.filter(c => cles.includes(c)) : cles, neuves = cles.length - vues.length;
@@ -57,10 +59,10 @@ function rendreMenu() {
   const [page, pid] = route(), pb = reelles().length;
   const lien = (cle, compteur) => el("a", { href: `#/${cle}`, "aria-current": page === cle ? "page" : null }, icone(PAGES[cle][1]), el("span", {}, PAGES[cle][0]),
     compteur > 0 && el("span", { class: "compteur", title: "À traiter" }, String(compteur)));
-  $("menu-pages").replaceChildren(...[lien(""), lien("audience"), lien("incidents", pb), lien("securite")].filter(Boolean));
+  $("menu-pages").replaceChildren(...[lien(""), lien("audience"), lien("incidents", pb), lien("securite"), lien("guides")].filter(Boolean));
   $("menu-sites").replaceChildren(...etat.donnees.plateformes.map(p => {
     const [ton, texte] = situation(p), s = cible(p, "site").dernier;
-    return el("a", { href: `#/site/${p.id}`, "aria-current": ["site", "rapport"].includes(page) && pid === p.id ? "page" : null },
+    return el("a", { href: `#/site/${p.id}`, "aria-current": ["site", "rapport", "resoudre"].includes(page) && pid === p.id ? "page" : null },
       el("i", { class: `voyant ${ton}`, role: "img", "aria-label": texte, title: texte }), el("span", {}, p.nom), el("span", { class: "doux" }, s?.ok ? ms(s.ms) : ""));
   }));
   const { prenom, nom, email } = etat.donnees.compte;
@@ -71,7 +73,7 @@ function rendreMenu() {
     $(cle).setAttribute("aria-current", page === cle ? "page" : "false");
     $(cle).replaceChildren(icone(ico), el("span", {}, nomPage));
   }
-  $("mobile-titre").textContent = ["site", "rapport"].includes(page) ? etat.donnees.plateformes.find(p => p.id === pid)?.nom || "Monitor" : (PAGES[page] || PAGES[""])[0];
+  $("mobile-titre").textContent = ["site", "rapport", "resoudre"].includes(page) ? etat.donnees.plateformes.find(p => p.id === pid)?.nom || "Monitor" : (PAGES[page] || PAGES[""])[0];
   rendrePied();
   const [ton, titre] = verdict();
   $("mobile-etat").replaceChildren(badge(ton, titre));
@@ -98,13 +100,13 @@ function rendreDirect() {
 function naviguer() {
   if (!etat.donnees) return;
   // Adresse d'un site supprimé ou d'un autre compte (après « Quitter » puis une inscription) : retour à l'accueil.
-  if (["site", "rapport"].includes(route()[0]) && !etat.donnees.plateformes.some(p => p.id === route()[1])) history.replaceState(null, "", "#/");
+  if (["site", "rapport", "resoudre"].includes(route()[0]) && !etat.donnees.plateformes.some(p => p.id === route()[1])) history.replaceState(null, "", "#/");
   const [page, ...reste] = route();
   fermerCourbes();
   menu(false); volet();
   const zone = el("div", { class: "page" });
   $("contenu").replaceChildren(zone);
-  maj = !etat.donnees.plateformes.length && !["reglages", "profil"].includes(page) ? bienvenue(zone) : page === "site" ? site(zone, ...reste) : page === "rapport" ? rapport(zone, ...reste) : (PAGES[page] || PAGES[""])[2](zone);
+  maj = !etat.donnees.plateformes.length && !["reglages", "profil", "guides"].includes(page) ? bienvenue(zone) : page === "site" ? site(zone, ...reste) : page === "rapport" ? rapport(zone, ...reste) : page === "resoudre" ? resoudre(zone, ...reste) : (PAGES[page] || PAGES[""])[2](zone, ...reste);
   maj(true);
   rendreMenu();
 }

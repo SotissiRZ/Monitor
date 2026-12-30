@@ -10,3 +10,4 @@ __pycache__/
 
 # Documents internes : le dépôt est public.
 prive/
+node_modules/
