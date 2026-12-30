@@ -1,0 +1,9 @@
+.env
+.env.*
+!.env.example
+donnees/
+__pycache__/
+.venv/
+.pytest_cache/
+.ruff_cache/
+.claude/

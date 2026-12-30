@@ -1,0 +1,14 @@
+[tool.ruff]
+line-length = 160
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "S", "UP", "ASYNC"]
+ignore = ["S608"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S", "E402", "E702", "I001"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

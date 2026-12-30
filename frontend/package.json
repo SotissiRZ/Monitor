@@ -1,0 +1,5 @@
+{
+  "name": "zsr-monitor-frontend",
+  "private": true,
+  "type": "module"
+}

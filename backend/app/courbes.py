@@ -1,0 +1,86 @@
+"""Séries temporelles du tableau de bord : résolution adaptée à la durée, statistiques sur les valeurs brutes."""
+from . import plateformes
+from .config import SEUILS
+from .railway import PERIODE
+
+PAS = (60, 300, 900, 1800, 3600, 10800, 21600, 43200)
+POINTS = 320
+
+
+def choisir_pas(duree, minimum=60):
+    return next((p for p in PAS if p >= minimum and duree / p <= POINTS), PAS[-1])
+
+
+def _graphe(base, gid, titre, unite, pas, sources, seuil=None):
+    """`sources` : {nom: (requête rendant ts et v, paramètres)}. SQLite agrège ; une moyenne seule cacherait les pics,
+    d'où le minimum et le maximum de chaque tranche. Un trou dans les relevés reste un trou sur la courbe."""
+    paniers, stats = {}, {}
+    for nom, (sql, args) in sources.items():
+        paniers[nom] = {r["b"]: r for r in base.lire(
+            f"SELECT ts/{pas}*{pas} b, COUNT(v) n, AVG(v) moy, MIN(v) min, MAX(v) max FROM ({sql}) GROUP BY b", *args)}
+        pleins = [r for r in paniers[nom].values() if r["n"]]
+        n = sum(r["n"] for r in pleins)
+        stats[nom] = {
+            "min": min(r["min"] for r in pleins), "max": max(r["max"] for r in pleins),
+            "moy": sum(r["moy"] * r["n"] for r in pleins) / n,
+            "p95": base.un(f"SELECT v FROM ({sql}) WHERE v IS NOT NULL ORDER BY v LIMIT 1 OFFSET ?", *args, int((n - 1) * 0.95)),
+        } if n else None
+
+    temps, precedent = [], None
+    for ts in sorted({t for p in paniers.values() for t in p}):
+        if precedent is not None and ts - precedent > 2.5 * pas:
+            temps.append(precedent + pas)
+        temps.append(ts)
+        precedent = ts
+
+    def colonne(panier, champ):
+        return [round(v, 2) if (v := panier.get(t, {}).get(champ)) is not None else None for t in temps]
+
+    return {
+        "id": gid, "titre": titre, "unite": unite, "seuil": seuil, "pas": pas, "temps": temps,
+        "series": [{"nom": nom, "stats": stats[nom], **{c: colonne(p, c) for c in ("moy", "min", "max")}} for nom, p in paniers.items()],
+    }
+
+
+def _railway(base, pid, debut, fin):
+    pas = choisir_pas(fin - debut, PERIODE)
+    une = "SELECT ts, valeur v FROM series WHERE plateforme=? AND nom=? AND service=? AND ts BETWEEN ? AND ?"
+
+    def globale(nom):
+        return une, (pid, nom, "", debut, fin)
+
+    yield _graphe(base, "trafic", "Trafic", "req/min", pas, {"Requêtes": globale("trafic")})
+    yield _graphe(base, "erreurs", "Part de requêtes en erreur", "%", pas,
+                  {"Serveur (5xx)": globale("pct_5xx"), "Client (4xx)": globale("pct_4xx")}, SEUILS["erreurs_5xx_pct"])
+    yield _graphe(base, "p95", "Temps de réponse réel des visiteurs (95e centile)", "ms", pas, {"95e centile": globale("p95")})
+    for nom, titre in (("cpu", "Processeur"), ("memoire", "Mémoire"), ("disque", "Disque")):
+        services = [r["service"] for r in base.lire(
+            "SELECT DISTINCT service FROM series WHERE plateforme=? AND nom=? AND ts BETWEEN ? AND ? ORDER BY service", pid, nom, debut, fin)]
+        yield _graphe(base, nom, titre, "%", pas, {s: (une, (pid, nom, s, debut, fin)) for s in services}, SEUILS["ressource_pct"])
+
+
+def construire(base, p, debut, fin):
+    pid = p["id"]
+    mesures, dispo, echecs = {}, {}, set()
+    pas = choisir_pas(fin - debut)
+    for cible, q, genre, _ in plateformes.cibles(base):
+        if q["id"] != pid:
+            continue
+        nom = {"site": "Site", "api": "API"}[genre]
+        periode = (cible, debut, fin)
+        ou = "FROM mesures WHERE cible=? AND ts BETWEEN ? AND ?"
+        mesures[nom] = (f"SELECT ts, CASE WHEN ok THEN ms END v {ou}", periode)
+        dispo[nom] = base.un(f"SELECT 100.0*SUM(ok)/COUNT(*) {ou}", *periode)
+        echecs |= {r["b"] for r in base.lire(f"SELECT DISTINCT ts/{pas}*{pas} b {ou} AND ok=0", *periode)}
+    graphes = [_graphe(base, "reponse", "Temps de réponse", "ms", pas, mesures, SEUILS["lenteur_ms"])]
+    if p["jeton"]:
+        graphes += [g for g in _railway(base, pid, debut, fin) if g["temps"]]
+    return {
+        "debut": debut, "fin": fin, "disponibilite": dispo, "graphes": graphes,
+        "echecs": sorted(echecs),
+        "incidents": base.lire(
+            "SELECT titre, gravite, debut, fin FROM alertes WHERE plateforme=? AND gravite<>'info' AND debut<=? AND COALESCE(fin, ?)>=? "
+            "ORDER BY debut", pid, fin, fin, debut),
+        "deploiements": base.lire(
+            "SELECT titre, debut ts FROM alertes WHERE cle=? AND debut BETWEEN ? AND ? ORDER BY debut", f"version:{pid}", debut, fin),
+    }

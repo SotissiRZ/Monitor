@@ -1,0 +1,29 @@
+# Essai sur le PC : docker compose up -d --build, puis http://localhost:8080
+services:
+  backend:
+    build: ./backend
+    restart: unless-stopped
+    env_file: ./backend/.env
+    environment:
+      DONNEES: /data
+    volumes:
+      - donnees:/data
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8000/sante"]
+      interval: 30s
+      start_period: 10s
+      start_interval: 1s
+
+  frontend:
+    build: ./frontend
+    restart: unless-stopped
+    environment:
+      BACKEND_URL: http://backend:8000
+    ports:
+      - "127.0.0.1:8080:8080"
+    depends_on:
+      backend:
+        condition: service_healthy
+
+volumes:
+  donnees:

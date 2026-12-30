@@ -1,0 +1,31 @@
+# Sites créés au tout premier démarrage. Ensuite, tout se gère dans l’interface.
+# `attendu` : texte qui doit figurer dans la réponse (détecte une page d'erreur servie en « 200 OK »).
+plateformes:
+  - id: ticket-roogo
+    nom: Ticket Roogo
+    site: { url: "https://www.ticket-roogo.com/fr", attendu: "<html" }
+    api: { url: "https://api.ticket-roogo.com/healthz", attendu: '"healthy"' }
+
+  - id: discame
+    nom: Discame
+    site: { url: "https://discame.com/fr", attendu: "<html" }
+    api: { url: "https://api.discame.com/health/", attendu: '"database":"ok"' }
+
+  - id: zinafast
+    nom: ZinaFast
+    site: { url: "https://www.zinafast.com/", attendu: "<html" }
+    # Pas encore de vrai point de santé : cette route ne garantit pas que la base répond.
+    api: { url: "https://api.zinafast.com/api/core/platform-info/", attendu: "contact_email" }
+
+seuils:
+  echecs_avant_alerte: 2        # contrôles ratés de suite (1 par minute)
+  lenteur_ms: 3000              # médiane sur 10 minutes
+  lenteur_facteur: 2.5          # ou N fois plus lent que la normale sur 7 jours
+  certificat_jours: 14
+  domaine_jours: 30
+  erreurs_5xx_pct: 5            # % des requêtes sur 10 minutes (et au moins 5 erreurs)
+  ressource_pct: 85             # processeur, mémoire, disque
+  echecs_connexion_ip: 10       # par adresse IP sur 15 minutes
+  echecs_connexion_total: 50    # toutes adresses confondues sur 15 minutes
+  scans_ip: 10                  # chemins sensibles demandés par une IP sur 15 minutes
+  requetes_ip: 3000             # requêtes d'une même IP sur 15 minutes

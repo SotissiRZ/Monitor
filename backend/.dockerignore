@@ -1,0 +1,10 @@
+.env
+.env.*
+donnees
+__pycache__
+**/__pycache__
+.venv
+.git
+.claude
+tests
+*.md

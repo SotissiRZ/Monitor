@@ -1,0 +1,176 @@
+# ZSR Monitor — Cahier des charges
+
+Version 2.0 — 30 décembre 2026. Remplace la version 1.0, conservée dans [docs/cdc-v1.0-archive.md](docs/cdc-v1.0-archive.md).
+
+## 1. L'essentiel
+
+ZSR Monitor répond à trois questions, dans cet ordre :
+
+1. **Est-ce que tout fonctionne ?** Une phrase en haut de l'écran.
+2. **Sinon, que faut-il faire ?** Chaque alerte indique le problème, sa gravité et l'action à mener.
+3. **Comment évoluent mes plateformes ?** Performances, visiteurs, ressources et sécurité, plateforme par plateforme.
+
+Le tableau de bord est en ligne, protégé par mot de passe. Les alertes arrivent sur Telegram ou par e-mail, sans avoir à le consulter.
+
+| Plateforme | Site | API contrôlée |
+|---|---|---|
+| Ticket Roogo | `www.ticket-roogo.com` | `api.ticket-roogo.com/healthz` |
+| Discame | `discame.com` | `api.discame.com/health/` |
+| ZinaFast | `www.zinafast.com` | `api.zinafast.com/api/core/platform-info/` (provisoire, voir § 8) |
+
+Ces trois sites sont présents au premier démarrage. **Tout autre site s'ajoute depuis l'interface**, avec « + Ajouter un site » : un nom et une adresse suffisent. L'adresse est vérifiée avant l'enregistrement et les mesures commencent aussitôt.
+
+En option, pour chaque site : l'adresse de santé de son API, un texte qui doit apparaître dans la page, et son jeton Railway. Un site hébergé ailleurs que sur Railway est surveillé aussi, sans les mesures marquées « Jeton » au § 4.
+
+## 2. Ce qui change par rapport à la version 1.0
+
+| Version 1.0 | Version 2.0 | Pourquoi |
+|---|---|---|
+| Uptime Kuma, Prometheus, Grafana, Loki et Alloy | Une application dédiée, en deux services légers | Cinq outils, donc cinq interfaces et une charge d'exploitation trop lourde pour trois plateformes |
+| Centre installé sur le PC et le SSD `E:` | Hébergement sur Railway | Un PC éteint ne surveille rien |
+| Hébergement « Railway, Vercel et autres » | Les trois plateformes sont sur Railway | Vérifié le 30/12/2026. L'API Railway fournit ressources, déploiements et journaux d'accès, sans agent à installer |
+| Domaine Discame à confirmer | `discame.com` | Vérifié : site et API en ligne |
+| Cloudflare présenté comme pare-feu actif | Cloudflare ne gère que le DNS | Le trafic ne passe pas par son proxy : son pare-feu ne voit et ne bloque rien (voir § 8) |
+| Sites écrits dans la configuration | Sites ajoutés, modifiés et supprimés depuis l'interface | Aucune modification de code ni redéploiement |
+| Alertes en étape 6 | Alertes dès la mise en service | Une supervision sans alerte oblige à regarder l'écran |
+| Alertes sans seuils | Seuils chiffrés, réglables dans [backend/plateformes.yml](backend/plateformes.yml) | Une alerte doit être vérifiable |
+| Rien ne surveille le moniteur | Signe de vie externe | Si le moniteur tombe, quelqu'un doit le dire |
+
+## 3. Architecture
+
+```text
+ Navigateur ──HTTPS + mot de passe──> FRONTEND (Caddy : interface)
+                                          │ réseau privé Railway
+                                          v
+ Telegram / e-mail <──alertes──────── BACKEND (Python : contrôles, règles, API) ── volume (SQLite)
+ healthchecks.io   <──signe de vie──      │
+                                          ├──> sites et API, chaque minute
+                                          ├──> API Railway, toutes les 5 minutes
+                                          └──> certificats, domaines, exposition, chaque heure
+```
+
+- **`frontend/`** : interface web. Seul service public ; il transmet `/api` au backend.
+- **`backend/`** : surveillance, alertes et données. Aucune adresse publique.
+
+**Limite à connaître.** Le moniteur est chez le même hébergeur que les plateformes. Une panne générale de Railway l'arrêterait aussi. Le signe de vie envoyé à healthchecks.io couvre ce cas : sans nouvelles, ce service externe prévient. Il est donc **obligatoire** en production.
+
+## 4. Ce qui est mesuré
+
+« Actif » : fonctionne sans configuration. « Jeton » : nécessite le jeton Railway de la plateforme. « Prévu » : voir § 8.
+
+| Domaine | Mesure | Fréquence | État |
+|---|---|---|---|
+| Disponibilité | Site et API joignables, avec contrôle du contenu | 1 min | Actif |
+| | Disponibilité sur 24 h et 30 jours, durée des incidents | 1 min | Actif |
+| | Base de données et cache, via le point de santé de l'API | 1 min | Actif, sauf ZinaFast |
+| Performance | Temps de réponse, comparé à la normale sur 7 jours | 1 min | Actif |
+| | Temps de réponse au 95e centile du trafic réel | 5 min | Jeton |
+| | Nombre de requêtes par type de réponse (2xx à 5xx) | 5 min | Jeton |
+| Ressources | Processeur, mémoire et disque par service | 5 min | Jeton |
+| | État et historique des déploiements | 5 min | Jeton |
+| Échéances | Certificats HTTPS et noms de domaine | 1 h / 24 h | Actif |
+| Sécurité | Fichiers sensibles accessibles (`.env`, `.git`, sauvegardes) | 1 h | Actif |
+| | Mode DEBUG Django en production, en-têtes de sécurité | 1 h | Actif |
+| | Échecs de connexion, recherche de failles, trafic massif | 5 min | Jeton |
+| Visiteurs | Visiteurs par jour (estimation), pages les plus vues | 5 min | Jeton |
+| | Pays, parcours, inscriptions, achats | — | Prévu |
+| Applications | Erreurs détaillées, tâches de fond, paiements | — | Prévu |
+
+## 5. Alertes
+
+| Gravité | Situation | Seuil par défaut |
+|---|---|---|
+| 🔴 Critique | Site ou API en panne | 2 contrôles ratés de suite |
+| 🔴 Critique | Fichier sensible public, ou mode DEBUG actif | Dès détection |
+| 🔴 Critique | Attaque sur les comptes | 50 échecs de connexion en 15 min |
+| 🔴 Critique | Disque presque plein | 95 % |
+| 🔴 Critique | Certificat ou domaine sur le point d'expirer | 3 jours / 7 jours |
+| 🟠 Haute | Service instable | 3 coupures en 1 h |
+| 🟠 Haute | Hausse des erreurs 5xx | 5 % des requêtes, et au moins 5 erreurs, en 10 min |
+| 🟠 Haute | Processeur, mémoire ou disque élevé | 85 % |
+| 🟠 Haute | Déploiement en échec | Dès détection |
+| 🟠 Haute | Échecs de connexion répétés | 10 par adresse IP en 15 min |
+| 🟠 Haute | Trafic massif d'une seule adresse | 3 000 requêtes en 15 min |
+| 🟠 Haute | Certificat non renouvelé | 14 jours |
+| 🟡 Moyenne | Lenteur | 3 s, ou 2,5 fois la normale, sur 10 min |
+| 🟡 Moyenne | Recherche de failles | 10 chemins sensibles par IP en 15 min |
+| 🟡 Moyenne | Domaine à renouveler | 30 jours |
+| 🟡 Moyenne | Collecte Railway en échec | 3 échecs de suite |
+| 🔵 Conseil | En-têtes de sécurité manquants | Affiché, jamais envoyé |
+
+Règles d'envoi :
+
+- **Un problème, un message**, puis un message de rétablissement avec la durée. Plusieurs alertes simultanées sont regroupées.
+- **Rappel toutes les heures** pour une alerte critique, jusqu'à un clic sur « Je m'en occupe ».
+- **Second essai avant de compter un échec**, et contrôle de la connexion du moniteur, pour éviter les fausses alertes.
+- **Pas de faux rétablissement** : sans donnée récente, l'alerte reste ouverte.
+- **Aucun blocage automatique.** Le moniteur informe, la décision reste humaine.
+
+## 6. Le tableau de bord
+
+De haut en bas :
+
+1. **Verdict** : « Tout fonctionne » ou « 2 problèmes à traiter ».
+2. **À traiter** : alertes ouvertes, les plus graves en premier, avec l'action à mener.
+3. **Une carte par plateforme** : état, temps de réponse, disponibilité, échéances, sécurité, visiteurs.
+4. **Détail d'une plateforme**, à la demande : courbes (voir ci-dessous), services, requêtes, visiteurs, activité suspecte.
+5. **Reste à brancher** : ce qui manque à la configuration. Disparaît quand tout est prêt.
+6. **Historique** des incidents sur 30 jours.
+
+### Courbes
+
+Graphiques : temps de réponse du site et de l'API ; avec le jeton Railway, trafic, part d'erreurs, temps de réponse réel, processeur, mémoire et disque par service.
+
+- **Périodes** : 1 h, 6 h, 24 h, 7, 30 ou 90 jours, ou dates au choix. Mise à jour automatique en direct.
+- **Zoom** : glisser sur une courbe. La précision s'affine, jusqu'à un point par minute pour les temps de réponse.
+- **Curseur commun** : survoler un graphique montre le même instant sur tous les autres.
+- **Contexte** : seuils d'alerte, incidents, contrôles ratés et déploiements sont dessinés sur les courbes.
+- **Pics visibles** : une zone claire montre le minimum et le maximum derrière chaque moyenne.
+- **Statistiques** : disponibilité, minimum, moyenne, 95e centile et maximum de la période affichée.
+- **Export CSV** de la période, lisible par Excel.
+
+L'écran s'adapte au téléphone et au mode sombre. Une couleur est toujours accompagnée d'un symbole et d'un texte.
+
+## 7. Sécurité et vie privée
+
+- Mot de passe de 12 caractères minimum, essais limités, session de 30 jours.
+- Secrets du moniteur dans les variables Railway ou un fichier `.env` jamais publié.
+- Jetons Railway saisis dans l'interface, chiffrés en base et jamais réaffichés. Changer le mot de passe du moniteur oblige à les ressaisir.
+- Seules les adresses publiques en HTTPS sont acceptées.
+- **Jetons Railway limités à un projet et un environnement.** Ils permettent aussi de modifier le projet : les traiter comme des mots de passe, et ne pas utiliser de jeton de compte.
+- Les visiteurs sont comptés par empreinte anonyme, avec une clé renouvelée chaque jour. Leur adresse IP n'est pas enregistrée, sauf si elle figure dans une alerte de sécurité.
+- Données conservées 90 jours. Mentionner cette mesure dans la politique de confidentialité de chaque plateforme.
+- Sauvegarde : activer les sauvegardes du volume Railway et tester une restauration par trimestre.
+
+## 8. Étapes
+
+| Étape | Travail | Terminé quand |
+|---|---|---|
+| 1. Mise en ligne | Déployer les deux services, ajouter le volume | Les trois plateformes affichent leur état |
+| 2. Alertes | Créer le bot Telegram et le contrôle healthchecks.io | Le test arrive ; l'arrêt volontaire du backend déclenche une alerte externe |
+| 3. Données Railway | Saisir le jeton de projet de chaque site dans « Modifier » | Ressources, requêtes et visiteurs s'affichent |
+| 4. Corrections sur les plateformes | Voir la liste ci-dessous | Plus aucun conseil affiché |
+| 5. Pare-feu | Activer le proxy Cloudflare, un domaine à la fois | La mention « Pare-feu Cloudflare non actif » disparaît |
+| 6. Mesures métier | Sentry partout, PostHog avec consentement, suivi des paiements et des tâches de fond | Une erreur et un achat de test remontent |
+
+Corrections relevées le 30/12/2026 :
+
+- **Ticket Roogo** : ajouter les quatre en-têtes de sécurité sur le site (aucun n'est présent).
+- **Ticket Roogo** : `api.ticket-roogo.com/api/version/` indique publiquement quels services de paiement et d'IA sont configurés. Les clés ne fuient pas, mais retirer `keys_detected` de la réponse.
+- **Discame** : ajouter l'en-tête `Strict-Transport-Security`.
+- **ZinaFast** : créer un point de santé qui interroge la base et Redis, comme celui de Discame.
+
+Pour l'étape 5, régler d'abord Cloudflare en SSL/TLS « Full (strict) » et vérifier que les applications lisent la vraie adresse du visiteur. Sinon, la limitation de tentatives bloquerait tout le monde à la fois.
+
+## 9. Recette
+
+- [ ] Un site s'ajoute depuis l'interface et affiche son état immédiatement.
+- [ ] Un site ajouté avec une adresse en erreur déclenche une alerte en moins de 3 minutes.
+- [ ] Le bouton « Tester les alertes » fait arriver un message.
+- [ ] Zoomer sur un incident affine les courbes ; « Annuler le zoom » revient à la vue précédente.
+- [ ] Sans mot de passe, aucune donnée n'est accessible.
+- [ ] L'arrêt du backend est signalé par healthchecks.io.
+- [ ] L'historique est conservé après un redéploiement.
+- [ ] Dix connexions ratées sur un compte de test déclenchent une alerte.
+
+Installation et développement : [README.md](README.md).
