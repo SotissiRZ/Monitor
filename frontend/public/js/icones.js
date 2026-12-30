@@ -3,6 +3,7 @@ import { el } from "./dom.js";
 // Tracés dessinés sur une grille de 24, trait de 1,75.
 const TRACES = {
   apercu: "M4 4h7v9H4zM13 4h7v5h-7zM13 11h7v9h-7zM4 15h7v5H4z",
+  audience: "M9 5a3.500 3.500 0 100 7 3.500 3.500 0 000-7zM3 20c0-4 3-5.500 6-5.500s6 1.500 6 5.500M16 5.500a3.500 3.500 0 010 6M17.500 14.800c2 .7 3.500 2.200 3.500 5.200",
   incidents: "M12 4l9 16H3zM12 10v4M12 17v.01",
   securite: "M12 3l8 3v6c0 5-3.4 8-8 9-4.600-1-8-4-8-9V6zM8.500 12l2.500 2.500 4.500-5",
   reglages: "M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4",

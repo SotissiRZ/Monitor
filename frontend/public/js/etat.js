@@ -26,11 +26,13 @@ export function verdict() {
 
 // Ce qu'il reste à configurer. Affiché dans Réglages, avec un compteur dans le menu.
 export function branchements() {
-  const { branchements: b, plateformes } = etat.donnees, sans = plateformes.filter(p => !p.railway);
+  const { branchements: b, plateformes } = etat.donnees, sans = plateformes.filter(p => !p.railway), muets = plateformes.filter(p => !p.reglages.stats);
   return [
     { nom: "E-mails d'alerte (Brevo)", ton: !b.email || b.envoi ? "critique" : "ok",
       texte: !b.email ? "Aucune alerte ne peut vous parvenir. Renseignez BREVO_API_KEY, ALERTE_EMAIL_DE et ALERTE_EMAIL_A, puis relancez." : b.envoi || "Configurés." },
-    { nom: "Données Railway", ton: sans.length ? "info" : "ok",
+    { nom: "Utilisateurs (connecteur)", ton: muets.length ? "info" : "ok",
+      texte: muets.length ? `À installer sur ${muets.map(p => p.nom).join(", ")} : voir connecteurs/django/README.md.` : "Installé sur tous les sites." },
+    { nom: "Trafic (Railway)", ton: sans.length ? "info" : "ok",
       texte: sans.length ? `À brancher pour ${sans.map(p => p.nom).join(", ")} : bouton « Modifier » du site, puis Options.` : "Branchées pour tous les sites." },
     { nom: "Surveillance du moniteur", ton: b.signe_de_vie ? "ok" : "info",
       texte: b.signe_de_vie ? "healthchecks.io vous prévient si le moniteur s'arrête." : "Utile une fois en ligne : créez un contrôle sur healthchecks.io et renseignez SIGNE_DE_VIE_URL." },

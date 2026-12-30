@@ -7,12 +7,13 @@ import { branchements, cible, etat, reelles, situation, verdict } from "./etat.j
 import { brancherFiche, ouvrirFiche } from "./fiche.js";
 import { icone } from "./icones.js";
 import { monter as apercu } from "./pages/apercu.js";
+import { monter as audience } from "./pages/audience.js";
 import { monter as incidents } from "./pages/incidents.js";
 import { monter as reglages } from "./pages/reglages.js";
 import { monter as securite } from "./pages/securite.js";
 import { monter as site } from "./pages/site.js";
 
-const PAGES = { "": ["Vue d'ensemble", "apercu", apercu], incidents: ["Incidents", "incidents", incidents], securite: ["Sécurité", "securite", securite], reglages: ["Réglages", "reglages", reglages] };
+const PAGES = { "": ["Vue d'ensemble", "apercu", apercu], audience: ["Utilisateurs et trafic", "audience", audience], incidents: ["Incidents", "incidents", incidents], securite: ["Sécurité", "securite", securite], reglages: ["Réglages", "reglages", reglages] };
 let maj = null, coupure = "";
 
 const route = () => location.hash.replace(/^#\/?/, "").split("/").map(decodeURIComponent);
@@ -27,7 +28,7 @@ function rendreMenu() {
   const [page, pid] = route(), pb = reelles().length, aFaire = branchements().filter(b => b.ton === "critique").length;
   const lien = (cle, compteur) => el("a", { href: `#/${cle}`, "aria-current": page === cle ? "page" : null }, icone(PAGES[cle][1]), el("span", {}, PAGES[cle][0]),
     compteur > 0 && el("span", { class: "compteur", title: "À traiter" }, String(compteur)));
-  $("menu-pages").replaceChildren(lien(""), lien("incidents", pb), lien("securite"), lien("reglages", aFaire));
+  $("menu-pages").replaceChildren(lien(""), lien("audience"), lien("incidents", pb), lien("securite"), lien("reglages", aFaire));
   $("menu-sites").replaceChildren(...etat.donnees.plateformes.map(p => {
     const [ton, texte] = situation(p), s = cible(p, "site").dernier;
     return el("a", { href: `#/site/${p.id}`, "aria-current": page === "site" && pid === p.id ? "page" : null },

@@ -52,6 +52,8 @@ def _railway(base, pid, debut, fin):
     yield _graphe(base, "trafic", "Trafic", "req/min", pas, {"Requêtes": globale("trafic")})
     yield _graphe(base, "erreurs", "Part de requêtes en erreur", "%", pas,
                   {"Serveur (5xx)": globale("pct_5xx"), "Client (4xx)": globale("pct_4xx")}, SEUILS["erreurs_5xx_pct"])
+    yield _graphe(base, "attaques", "Tentatives suspectes (par 5 min)", "", pas,
+                  {"Échecs de connexion": globale("attaque_connexion"), "Recherche de failles": globale("attaque_scan")})
     yield _graphe(base, "p95", "Temps de réponse réel des visiteurs (95e centile)", "ms", pas, {"95e centile": globale("p95")})
     for nom, titre in (("cpu", "Processeur"), ("memoire", "Mémoire"), ("disque", "Disque")):
         services = [r["service"] for r in base.lire(
@@ -75,6 +77,14 @@ def construire(base, p, debut, fin):
     graphes = [_graphe(base, "reponse", "Temps de réponse", "ms", pas, mesures, SEUILS["lenteur_ms"])]
     if p["jeton"]:
         graphes += [g for g in _railway(base, pid, debut, fin) if g["temps"]]
+    if p["stats"]:
+        def comptes(nom):
+            return "SELECT ts, valeur v FROM series WHERE plateforme=? AND nom=? AND service='' AND ts BETWEEN ? AND ?", (pid, nom, debut, fin)
+        pas_stats = choisir_pas(fin - debut, PERIODE)
+        graphes += [g for g in (
+            _graphe(base, "utilisateurs", "Comptes utilisateurs", "", pas_stats, {"Total": comptes("utilisateurs")}),
+            _graphe(base, "mouvement", "Utilisateurs sur 24 h glissantes", "", pas_stats, {"Connectés": comptes("connectes"), "Inscrits": comptes("inscrits")}),
+        ) if g["temps"]]
     return {
         "debut": debut, "fin": fin, "disponibilite": dispo, "graphes": graphes,
         "echecs": sorted(echecs),

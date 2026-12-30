@@ -13,6 +13,7 @@ import httpx
 
 from . import plateformes
 from .config import SEUILS, env
+from .securite import bilan
 
 NIVEAUX = {"info": 0, "moyenne": 1, "haute": 2, "critique": 3}
 ICONES = {"info": "🔵", "moyenne": "🟡", "haute": "🟠", "critique": "🔴"}
@@ -82,17 +83,46 @@ def _hygiene(base):
                 p, "critique" if j <= 7 else "moyenne", f"le domaine expire dans {j} j", urlsplit(p["site"]["url"]).hostname,
                 "Renouveler le domaine chez le bureau d'enregistrement et activer le renouvellement automatique.",
             ) if j <= SEUILS["domaine_jours"] else None
-        s = base.etat(f"securite:{pid}")
-        if s:
-            yield f"fuite:{pid}", anomalie(
-                p, "critique", "fichier sensible accessible à tous", ", ".join(s["expose"]),
-                "Bloquer l'accès immédiatement, puis changer TOUS les secrets que contient ce fichier.") if s["expose"] else None
-            yield f"debug:{pid}", anomalie(
-                p, "critique", "mode DEBUG actif en production", "Les pages d'erreur Django révèlent la configuration.",
-                "Mettre DEBUG=False dans les variables Railway et redéployer.") if s["debug"] else None
-            yield f"entetes:{pid}", anomalie(
-                p, "info", "en-têtes de sécurité manquants", ", ".join(s["manquants"]),
-                "Les ajouter dans headers() de next.config. ZinaFast et Discame peuvent servir de modèle.") if s["manquants"] else None
+        for c in bilan(base, p)["controles"]:
+            if c["id"] in ("certificat", "domaine") or c["ton"] == "inconnu":
+                continue  # déjà signalé plus haut, ou rien à conclure
+            yield f"securite:{c['id']}:{pid}", anomalie(
+                p, c["ton"], f"sécurité, {c['nom'][0].lower()}{c['nom'][1:]} : {c['court'].lower()}", c["texte"], c["corriger"],
+            ) if c["ton"] in ("critique", "haute") else None
+
+
+def _utilisateurs(base):
+    for p in plateformes.lister(base):
+        pid = p["id"]
+        if not p["stats"]:
+            continue
+        source = base.etat(f"source_stats:{pid}", {"echecs": 0, "erreur": ""})
+        yield f"source_stats:{pid}", anomalie(
+            p, "moyenne", "données utilisateurs indisponibles", source["erreur"],
+            "Vérifier que le connecteur est déployé sur le site et que la clé est la même des deux côtés.") if source["echecs"] >= 3 else None
+        r = base.etat(f"stats:{pid}")
+        if source["echecs"] or not r:
+            continue
+
+        n, cle = r["administrateurs"], f"admins:{pid}"
+        if n is not None:
+            connus = base.etat(cle)
+            vu = base.un("SELECT acquittee FROM alertes WHERE cle=? AND fin IS NULL", cle)
+            if connus is None or n < connus or vu:  # « Je m'en occupe » vaut accord pour le nouveau compte
+                base.poser(cle, n)
+                connus = n
+            yield cle, anomalie(
+                p, "haute", "nouveau compte administrateur", f"{n} comptes administrateurs, contre {connus} auparavant",
+                "Si vous ne l'avez pas créé, le désactiver, changer les mots de passe et chercher une intrusion. Sinon, cliquer sur « Je m'en occupe ».",
+            ) if n > connus else None
+
+        i = r["utilisateurs"]["inscrits"]
+        if i:
+            habituel = max(0, i["j30"] - i["h24"]) / 29
+            yield f"inscriptions:{pid}", anomalie(
+                p, "moyenne", "afflux inhabituel d'inscriptions", f"{i['h24']} en 24 h, contre {habituel:.0f} par jour d'habitude",
+                "Bonne nouvelle si une campagne est en cours. Sinon, vérifier que ce ne sont pas des robots.",
+            ) if i["h24"] >= SEUILS["inscriptions_min"] and i["h24"] >= SEUILS["inscriptions_facteur"] * habituel else None
 
 
 def _railway(base, mem, maintenant):
@@ -162,6 +192,7 @@ def evaluer(base, mem, maintenant=None):
     yield from _disponibilite(base, maintenant)
     yield from _hygiene(base)
     yield from _railway(base, mem, maintenant)
+    yield from _utilisateurs(base)
 
 
 def appliquer(base, resultats, maintenant=None):

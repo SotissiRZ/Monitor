@@ -28,4 +28,6 @@ seuils:
   echecs_connexion_ip: 10       # par adresse IP sur 15 minutes
   echecs_connexion_total: 50    # toutes adresses confondues sur 15 minutes
   scans_ip: 10                  # chemins sensibles demandés par une IP sur 15 minutes
+  inscriptions_min: 20          # inscriptions en 24 h, et N fois plus que d'habitude
+  inscriptions_facteur: 5
   requetes_ip: 3000             # requêtes d'une même IP sur 15 minutes

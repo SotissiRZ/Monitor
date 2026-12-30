@@ -48,17 +48,22 @@
     <label for="f-site">Adresse du site</label>
     <input id="f-site" maxlength="300" required inputmode="url" autocomplete="off" placeholder="https://www.exemple.com">
     <details id="f-options">
-      <summary>Options : API, Railway</summary>
+      <summary>Options : API, trafic, utilisateurs</summary>
       <label for="f-api">Adresse de santé de l'API</label>
       <input id="f-api" maxlength="300" inputmode="url" autocomplete="off" placeholder="https://api.exemple.com/health/">
       <label for="f-attendu-site">Texte qui doit apparaître sur le site</label>
       <input id="f-attendu-site" maxlength="200" autocomplete="off">
       <label for="f-attendu-api">Texte qui doit apparaître dans la réponse de l'API</label>
       <input id="f-attendu-api" maxlength="200" autocomplete="off">
-      <label for="f-jeton">Jeton de projet Railway</label>
+      <label for="f-jeton">Trafic : jeton de projet Railway</label>
       <input id="f-jeton" type="password" maxlength="200" autocomplete="off">
       <p class="doux">Donne les visiteurs, les ressources, les erreurs et les attaques. Dans Railway : projet, Settings, Tokens, environnement production.</p>
       <label id="f-retirer-ligne" class="case"><input id="f-retirer" type="checkbox"> Retirer le jeton enregistré</label>
+      <label for="f-stats">Utilisateurs : adresse du connecteur</label>
+      <input id="f-stats" maxlength="300" inputmode="url" autocomplete="off" placeholder="https://api.exemple.com/api/monitor/stats/">
+      <label for="f-cle-stats">Clé du connecteur (MONITOR_CLE)</label>
+      <input id="f-cle-stats" type="password" maxlength="200" autocomplete="off">
+      <p class="doux">Donne les comptes, les inscriptions et les connexions. Le connecteur s'installe sur le site : voir connecteurs/django.</p>
     </details>
     <p id="f-erreur" role="alert"></p>
     <div class="actions">

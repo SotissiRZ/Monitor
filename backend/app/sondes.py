@@ -1,6 +1,5 @@
 """Contrôles faits de l'extérieur, comme un visiteur : aucun accès aux plateformes n'est nécessaire."""
 import asyncio
-import re
 import socket
 import ssl
 import time
@@ -14,12 +13,6 @@ from .config import AGENT
 TEMOINS = ("https://www.gstatic.com/generate_204", "https://one.one.one.one/")
 # Sous-domaines prêtés par un hébergeur : leur échéance ne nous concerne pas.
 HEBERGEURS = (".railway.app", ".vercel.app", ".netlify.app", ".pages.dev", ".onrender.com", ".herokuapp.com", ".github.io")
-FICHIERS_SENSIBLES = {
-    "/.env": re.compile(rb"(?m)^\s*(export\s+)?[A-Z][A-Z0-9_]{2,}\s*="),
-    "/.git/config": re.compile(rb"\[core\]"),
-    "/db.sqlite3": re.compile(rb"^SQLite format 3"),
-    "/backup.sql": re.compile(rb"(?i)(CREATE TABLE|INSERT INTO|PostgreSQL database dump)"),
-}
 
 
 def client(**kw):
@@ -97,43 +90,3 @@ async def _expiration(domaine):
     except (httpx.HTTPError, ValueError, KeyError):
         pass
     return None
-
-
-async def _debut(c, url, taille=65536):
-    corps = b""
-    async with c.stream("GET", url) as r:
-        async for bloc in r.aiter_bytes():
-            corps += bloc
-            if len(corps) >= taille:
-                break
-    return r, corps
-
-
-async def securite(plateforme):
-    """Fichiers sensibles publics, mode DEBUG, en-têtes. None = contrôle impossible, à ne pas confondre avec « sain »."""
-    expose, debug = [], False
-    try:
-        async with client(follow_redirects=False) as c:
-            for genre in ("site", "api"):
-                if not plateforme.get(genre):
-                    continue
-                u = urlsplit(plateforme[genre]["url"])
-                racine = f"{u.scheme}://{u.netloc}"
-                for chemin, motif in FICHIERS_SENSIBLES.items():
-                    r, corps = await _debut(c, racine + chemin)
-                    if r.status_code == 200 and "html" not in r.headers.get("content-type", "") and motif.search(corps):
-                        expose.append(racine + chemin)
-                if genre == "api":
-                    _, corps = await _debut(c, racine + "/monitor-page-inexistante")
-                    debug = b"DEBUG = True" in corps
-            r, _ = await _debut(c, plateforme["site"]["url"])
-    except httpx.HTTPError:
-        return None
-    h, csp = r.headers, r.headers.get("content-security-policy", "")
-    manquants = [nom for nom, present in {
-        "Strict-Transport-Security": "strict-transport-security" in h,
-        "Content-Security-Policy": bool(csp),
-        "X-Content-Type-Options": "x-content-type-options" in h,
-        "X-Frame-Options": "x-frame-options" in h or "frame-ancestors" in csp,
-    }.items() if not present]
-    return {"expose": expose, "debug": debug, "manquants": manquants, "cloudflare": "cf-ray" in h}

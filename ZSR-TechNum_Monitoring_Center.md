@@ -56,7 +56,7 @@ En option, pour chaque site : l'adresse de santé de son API, un texte qui doit 
 
 ## 4. Ce qui est mesuré
 
-« Actif » : fonctionne sans configuration. « Jeton » : nécessite le jeton Railway de la plateforme. « Prévu » : voir § 8.
+« Actif » : fonctionne sans configuration. « Jeton » : nécessite le jeton Railway de la plateforme. « Connecteur » : nécessite le petit module à installer sur le site (`connecteurs/django`). « Prévu » : voir § 8.
 
 | Domaine | Mesure | Fréquence | État |
 |---|---|---|---|
@@ -69,11 +69,14 @@ En option, pour chaque site : l'adresse de santé de son API, un texte qui doit 
 | Ressources | Processeur, mémoire et disque par service | 5 min | Jeton |
 | | État et historique des déploiements | 5 min | Jeton |
 | Échéances | Certificats HTTPS et noms de domaine | 1 h / 24 h | Actif |
-| Sécurité | Fichiers sensibles accessibles (`.env`, `.git`, sauvegardes) | 1 h | Actif |
-| | Mode DEBUG Django en production, en-têtes de sécurité | 1 h | Actif |
+| Sécurité | Fuites : fichiers sensibles, clés secrètes dans le code du site, mode DEBUG, pages techniques, code source, versions | 1 h | Actif |
+| | Accès : HTTPS obligatoire, chiffrement, en-têtes, cookies de connexion, accès depuis d'autres sites, administration, documentation de l'API | 1 h | Actif |
+| | Domaine : usurpation des e-mails (SPF, DMARC), pare-feu Cloudflare | 1 h | Actif |
+| | Version de Django encore maintenue, nombre de comptes administrateurs | 5 min | Connecteur |
 | | Échecs de connexion, recherche de failles, trafic massif | 5 min | Jeton |
 | Visiteurs | Visiteurs par jour (estimation), pages les plus vues | 5 min | Jeton |
-| | Pays, parcours, inscriptions, achats | — | Prévu |
+| Utilisateurs | Comptes, inscriptions, connexions, activité du site (commandes, rendez-vous…) | 5 min | Connecteur |
+| | Pays, parcours | — | Prévu |
 | Applications | Erreurs détaillées, tâches de fond, paiements | — | Prévu |
 
 ## 5. Alertes
@@ -81,10 +84,12 @@ En option, pour chaque site : l'adresse de santé de son API, un texte qui doit 
 | Gravité | Situation | Seuil par défaut |
 |---|---|---|
 | 🔴 Critique | Site ou API en panne | 2 contrôles ratés de suite |
-| 🔴 Critique | Fichier sensible public, ou mode DEBUG actif | Dès détection |
+| 🔴 Critique | Fichier sensible public, clé secrète visible, ou mode DEBUG actif | Dès détection |
 | 🔴 Critique | Attaque sur les comptes | 50 échecs de connexion en 15 min |
 | 🔴 Critique | Disque presque plein | 95 % |
 | 🔴 Critique | Certificat ou domaine sur le point d'expirer | 3 jours / 7 jours |
+| 🟠 Haute | Nouveau compte administrateur | Dès détection |
+| 🟠 Haute | HTTPS non forcé, accès ouvert à tout site, Django non maintenu | Dès détection |
 | 🟠 Haute | Service instable | 3 coupures en 1 h |
 | 🟠 Haute | Hausse des erreurs 5xx | 5 % des requêtes, et au moins 5 erreurs, en 10 min |
 | 🟠 Haute | Processeur, mémoire ou disque élevé | 85 % |
@@ -95,8 +100,10 @@ En option, pour chaque site : l'adresse de santé de son API, un texte qui doit 
 | 🟡 Moyenne | Lenteur | 3 s, ou 2,5 fois la normale, sur 10 min |
 | 🟡 Moyenne | Recherche de failles | 10 chemins sensibles par IP en 15 min |
 | 🟡 Moyenne | Domaine à renouveler | 30 jours |
-| 🟡 Moyenne | Collecte Railway en échec | 3 échecs de suite |
-| 🔵 Conseil | En-têtes de sécurité manquants | Affiché, jamais envoyé |
+| 🟡 Moyenne | Afflux d'inscriptions | 20 en 24 h, et 5 fois plus que d'habitude |
+| 🟡 Moyenne | Collecte Railway ou connecteur en échec | 3 échecs de suite |
+
+Les autres points de l'audit de sécurité s'affichent dans l'interface, sans e-mail.
 
 Règles d'envoi :
 
@@ -114,9 +121,10 @@ Un menu, toujours visible à gauche (derrière un bouton sur téléphone), mène
 |---|---|
 | **Vue d'ensemble** | Verdict (« Tout fonctionne » ou « 2 problèmes à traiter »), chiffres clés, alertes à traiter, liste des sites, comparaison de leurs temps de réponse |
 | **Incidents** | Alertes en cours avec l'action à mener, historique sur 30 jours, filtres par type et par site |
-| **Sécurité** | Tous les contrôles, site par site, et les conseils |
+| **Utilisateurs et trafic** | Comptes, inscriptions, connexions, visiteurs et requêtes, au total et par site |
+| **Sécurité** | Note sur 100 par site, corrections à faire par ordre d'importance, tableau de tous les contrôles |
 | **Réglages** | Connexions à brancher, test des alertes, sites surveillés, seuils |
-| **Page d'un site** | Disponibilité sur 30 jours, puis quatre onglets : performances, trafic et visiteurs, sécurité, incidents |
+| **Page d'un site** | Disponibilité sur 30 jours, puis quatre onglets : performances, utilisateurs et trafic, sécurité, incidents |
 
 Une pastille rouge dans le menu signale les incidents ouverts et les réglages indispensables manquants.
 

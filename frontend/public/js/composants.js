@@ -2,6 +2,7 @@
 import { envoyer } from "./api.js";
 import { $, duree, el, heure, pastille, pct } from "./dom.js";
 import { etat } from "./etat.js";
+import { ouvrirFiche } from "./fiche.js";
 import { placerBulle } from "./graphique.js";
 import { icone } from "./icones.js";
 
@@ -41,6 +42,40 @@ export function carteAlerte(a) {
 }
 
 export const lienExterne = url => el("a", { class: "externe", href: url, target: "_blank", rel: "noopener noreferrer" }, url.replace(/^https:\/\/|\/$/g, ""), icone("externe"));
+
+// Barres horizontales : comparer des quantités, valeur écrite à côté.
+export function barres(lignes) {
+  const max = Math.max(1, ...lignes.map(l => l[1]));
+  return el("ul", { class: "barres" }, lignes.map(([nom, n, ton]) => el("li", {}, el("span", {}, nom), el("b", {}, n.toLocaleString("fr-FR")),
+    el("i", { class: ton || "", style: { width: `${100 * n / max}%` } }))));
+}
+
+// Colonnes par jour, du plus ancien au plus récent ; un jour absent vaut zéro.
+export function colonnes(parJour, jours, unite) {
+  const valeurs = new Map(parJour.map(x => [x.jour, x.n]));
+  const cases = Array.from({ length: jours }, (_, i) => {
+    const d = new Date(); d.setHours(12, 0, 0, 0); d.setDate(d.getDate() - (jours - 1 - i));
+    return [d, valeurs.get(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`) || 0];
+  });
+  const max = Math.max(1, ...cases.map(c => c[1])), jour = d => d.toLocaleDateString("fr-FR", { day: "numeric", month: "short" });
+  return el("div", { class: "histo" },
+    el("div", { class: "doux" }, `Maximum : ${max === 1 && !parJour.length ? 0 : max.toLocaleString("fr-FR")}`),
+    el("div", { class: "colonnes", role: "img", "aria-label": `${unite} par jour sur ${jours} jours, total ${cases.reduce((a, c) => a + c[1], 0)}`, onpointerleave: () => { $("bulle").hidden = true; } },
+      cases.map(([d, n]) => el("span", { onpointermove: ev => placerBulle(ev.clientX, ev.clientY, [`${jour(d)} : ${n.toLocaleString("fr-FR")} ${unite}`]) }, el("i", { style: { height: `${100 * n / max}%` } })))),
+    el("div", { class: "ligne doux" }, el("span", {}, jour(cases[0][0])), el("span", {}, "aujourd'hui")));
+}
+
+const boutons = (sites, texte) => el("div", { class: "groupe" }, sites.map(p => el("button", { class: "principal", onclick: () => ouvrirFiche(p) }, sites.length > 1 ? p.nom : texte)));
+
+export const brancherTrafic = (...sites) => el("div", { class: "vide" }, icone("pouls"), el("strong", {}, "Trafic non branché"),
+  el("span", { class: "doux" }, "Le jeton de projet Railway donne les visiteurs, les pages vues, les erreurs, les ressources et les attaques."),
+  el("ol", { class: "etapes" }, el("li", {}, "Dans Railway, ouvrez le projet du site."), el("li", {}, "Settings, puis Tokens : créez un jeton pour l'environnement production."), el("li", {}, "Collez-le ici, dans Options.")),
+  boutons(sites, "Ajouter le jeton"));
+
+export const brancherUtilisateurs = (...sites) => el("div", { class: "vide" }, icone("audience"), el("strong", {}, "Utilisateurs non branchés"),
+  el("span", { class: "doux" }, "Le jeton Railway ne donne que le trafic. Les comptes viennent d'un connecteur installé sur le site. Il transmet des nombres, jamais de noms ni d'e-mails."),
+  el("ol", { class: "etapes" }, el("li", {}, "Déployez le site avec le connecteur (connecteurs/django)."), el("li", {}, "Inventez une clé d'au moins 32 caractères et ajoutez-la au backend du site, sous le nom MONITOR_CLE."), el("li", {}, "Saisissez l'adresse et la même clé ici, dans Options.")),
+  boutons(sites, "Saisir l'adresse et la clé"));
 
 let minuterie = 0;
 export function annoncer(texte, ton = "ok") {

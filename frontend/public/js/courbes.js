@@ -14,7 +14,7 @@ const voile = (couleur, opacite) => couleur + Math.round(opacite * 255).toString
 const nombre = (v, d) => v.toLocaleString("fr-FR", { maximumFractionDigits: d });
 const valeur = (v, unite) => v === null || v === undefined ? "—"
   : unite === "ms" ? (v < 1000 ? `${nombre(v, 0)} ms` : `${nombre(v / 1000, 2)} s`)
-  : `${nombre(v, v < 10 ? 2 : 1)} ${unite}`;
+  : `${nombre(v, v < 10 ? 2 : 1)} ${unite}`.trim();
 const plage = () => vue.plage || (t => [t - vue.heures * 3600, t])(Math.floor(Date.now() / 1000));
 
 export const heuresAffichees = () => vue.heures;

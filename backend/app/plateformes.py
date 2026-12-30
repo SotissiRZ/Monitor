@@ -12,6 +12,7 @@ from cryptography.fernet import Fernet, InvalidToken
 
 from .config import PLATEFORMES_INITIALES, env
 from .railway import ErreurRailway
+from .stats import ErreurStats
 
 # Sel figé : le changer rendrait les jetons enregistrés illisibles.
 _coffre = Fernet(base64.urlsafe_b64encode(
@@ -22,6 +23,13 @@ def chiffrer(texte):
     return _coffre.encrypt(texte.encode()).decode()
 
 
+def cle_stats(base, pid):
+    try:
+        return _coffre.decrypt(base.un("SELECT cle_stats FROM plateformes WHERE id=?", pid).encode()).decode()
+    except InvalidToken:
+        raise ErreurStats("clé illisible depuis le changement de mot de passe : à ressaisir") from None
+
+
 def jeton(base, pid):
     try:
         return _coffre.decrypt(base.un("SELECT jeton FROM plateformes WHERE id=?", pid).encode()).decode()
@@ -30,7 +38,7 @@ def jeton(base, pid):
 
 
 def _fiche(r):
-    return {"id": r["id"], "nom": r["nom"], "jeton": bool(r["jeton"]),
+    return {"id": r["id"], "nom": r["nom"], "jeton": bool(r["jeton"]), "stats": r["stats"],
             "site": {"url": r["site"], "attendu": r["attendu_site"]},
             "api": {"url": r["api"], "attendu": r["attendu_api"]} if r["api"] else None}
 
@@ -90,8 +98,9 @@ def creer(base, f):
     pid, n = racine, 2
     while trouver(base, pid):
         pid, n = f"{racine}-{n}", n + 1
-    base.ecrire("INSERT INTO plateformes VALUES(?,?,?,?,?,?,?)", pid, f.nom, f.site, f.attendu_site, f.api, f.attendu_api,
-                chiffrer(f.jeton.strip()) if f.jeton.strip() else "")
+    base.ecrire("INSERT INTO plateformes(id,nom,site,attendu_site,api,attendu_api,jeton,stats,cle_stats) VALUES(?,?,?,?,?,?,?,?,?)",
+                pid, f.nom, f.site, f.attendu_site, f.api, f.attendu_api, chiffrer(f.jeton.strip()) if f.jeton.strip() else "",
+                f.stats, chiffrer(f.cle_stats.strip()) if f.stats and f.cle_stats.strip() else "")
     return pid
 
 
@@ -103,10 +112,16 @@ def modifier(base, pid, f):
         base.ecrire("UPDATE plateformes SET jeton=? WHERE id=?", chiffrer(f.jeton.strip()) if f.jeton.strip() else "", pid)
         for cle in ("railway", "source"):
             base.ecrire("DELETE FROM etats WHERE cle=?", f"{cle}:{pid}")
+    if f.stats != ancien["stats"] or f.cle_stats.strip():
+        base.ecrire("UPDATE plateformes SET stats=? WHERE id=?", f.stats, pid)
+        if f.cle_stats.strip() or not f.stats:
+            base.ecrire("UPDATE plateformes SET cle_stats=? WHERE id=?", chiffrer(f.cle_stats.strip()) if f.stats else "", pid)
+        for cle in ("stats", "source_stats", "admins"):
+            base.ecrire("DELETE FROM etats WHERE cle=?", f"{cle}:{pid}")
     for genre, nouvelle in (("site", f.site), ("api", f.api)):
         if (ancien[genre] or {}).get("url", "") != nouvelle:  # les anciens relevés décrivent une autre adresse
             base.ecrire("DELETE FROM etats WHERE cle IN (?,?,?,?)", f"certificat:{pid}:{genre}", f"reference:{pid}:{genre}",
-                        f"securite:{pid}", f"domaine:{pid}")
+                        f"controles:{pid}", f"domaine:{pid}")
             base.ecrire("DELETE FROM mesures WHERE cible=?", f"{pid}:{genre}")
             base.ecrire("DELETE FROM alertes WHERE plateforme=? AND fin IS NULL", pid)
 
@@ -116,7 +131,7 @@ def supprimer(base, pid):
     for genre in ("site", "api"):
         base.ecrire("DELETE FROM mesures WHERE cible=?", f"{pid}:{genre}")
         base.ecrire("DELETE FROM etats WHERE cle IN (?,?)", f"certificat:{pid}:{genre}", f"reference:{pid}:{genre}")
-    for cle in ("domaine", "securite", "railway", "source"):
+    for cle in ("domaine", "controles", "railway", "source", "journaux", "stats", "source_stats", "admins"):
         base.ecrire("DELETE FROM etats WHERE cle=?", f"{cle}:{pid}")
     for table in ("series", "alertes", "visites", "pages"):
         base.ecrire(f"DELETE FROM {table} WHERE plateforme=?", pid)

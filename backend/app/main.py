@@ -12,7 +12,7 @@ from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from . import alertes, config, courbes, plateformes, railway, sondes
+from . import alertes, config, courbes, plateformes, railway, securite, sondes, stats
 from .base import Base
 
 logging.getLogger("httpx").setLevel(logging.WARNING)  # une ligne par contrôle noierait les vrais messages
@@ -55,9 +55,7 @@ async def hygiene(p):
     for genre in ("site", "api"):
         if p[genre]:
             base.poser(f"certificat:{p['id']}:{genre}", await sondes.jours_certificat(p[genre]["url"]))
-    resultat = await sondes.securite(p)
-    if resultat:
-        base.poser(f"securite:{p['id']}", resultat)
+    base.poser(f"controles:{p['id']}", await securite.auditer(p))
     age = base.un("SELECT ts FROM etats WHERE cle=?", f"domaine:{p['id']}") or 0
     if time.time() - age > 86000:
         jours = await sondes.jours_domaine(urlsplit(p["site"]["url"]).hostname)
@@ -96,6 +94,21 @@ async def relever_railway(p):
         base.poser(f"source:{pid}", {"echecs": source["echecs"] + 1, "erreur": detail})
 
 
+async def cycle_stats():
+    for p in plateformes.lister(base):
+        if p["stats"]:
+            await relever_stats(p)
+
+
+async def relever_stats(p):
+    pid = p["id"]
+    try:
+        stats.enregistrer(base, pid, await stats.lire(p["stats"], plateformes.cle_stats(base, pid)))
+        base.poser(f"source_stats:{pid}", {"echecs": 0, "erreur": ""})
+    except stats.ErreurStats as e:
+        base.poser(f"source_stats:{pid}", {"echecs": base.etat(f"source_stats:{pid}", {"echecs": 0})["echecs"] + 1, "erreur": str(e)})
+
+
 async def cycle_alertes():
     if marche["internet"]:
         alertes.appliquer(base, list(alertes.evaluer(base, memoire)))
@@ -129,7 +142,8 @@ async def boucle(periode, *taches):
 async def vie(_):
     taches = [asyncio.create_task(boucle(60, cycle_sondes, cycle_alertes, signe_de_vie)),
               asyncio.create_task(boucle(3600, cycle_hygiene)),
-              asyncio.create_task(boucle(railway.PERIODE, cycle_railway))]
+              asyncio.create_task(boucle(railway.PERIODE, cycle_railway)),
+              asyncio.create_task(boucle(railway.PERIODE, cycle_stats))]
     yield
     for t in taches:
         t.cancel()
@@ -231,14 +245,18 @@ def etat():
         pid = p["id"]
         certificats = [j for g in ("site", "api") if (j := base.etat(f"certificat:{pid}:{g}")) is not None]
         jeton = p["jeton"]
+        releve_ok = jeton and base.etat(f"source:{pid}", {"echecs": 1})["echecs"] == 0  # sinon : inconnu, pas « aucune attaque »
         fiches.append({
-            "id": pid, "nom": p["nom"], "url": p["site"]["url"], "reglages": {"site": p["site"], "api": p["api"]},
+            "id": pid, "nom": p["nom"], "url": p["site"]["url"], "reglages": {"site": p["site"], "api": p["api"], "stats": p["stats"]},
             "cibles": [{"type": g, "url": r["url"], "h24": dispo(c, 1), "j30": dispo(c, 30), "barre": barre(c, 24, 3600),
                         "dernier": (base.lire("SELECT ts,ok,code,ms,detail FROM mesures WHERE cible=? ORDER BY ts DESC LIMIT 1", c) or [None])[0]}
                        for c, q, g, r in plateformes.cibles(base) if q["id"] == pid],
             "courbe": tendance(f"{pid}:site"),
             "certificat": min(certificats) if certificats else None, "domaine": base.etat(f"domaine:{pid}"),
-            "securite": base.etat(f"securite:{pid}"), "railway": jeton, "source": base.etat(f"source:{pid}"),
+            "securite": securite.bilan(base, p), "stats": base.etat(f"stats:{pid}"), "source_stats": base.etat(f"source_stats:{pid}"),
+            "attaques": sum(e[1] != "requete" for e in memoire.recents(pid)) if releve_ok else None,
+            "requetes": base.un("SELECT SUM(valeur) FROM series WHERE plateforme=? AND nom LIKE '_xx' AND ts>?", pid, t - 86400) if jeton else None,
+            "railway": jeton, "source": base.etat(f"source:{pid}"),
             "visiteurs": base.un("SELECT COUNT(*) FROM visites WHERE plateforme=? AND jour=?", pid, jour) if jeton else None,
         })
     return {
@@ -272,6 +290,9 @@ def detail(pid: str, heures: int = 24):
         "p95": base.un("SELECT valeur FROM series WHERE plateforme=? AND nom='p95' ORDER BY ts DESC LIMIT 1", pid),
         "visiteurs": base.lire("SELECT jour, COUNT(*) n FROM visites WHERE plateforme=? AND jour>=? GROUP BY jour ORDER BY jour", pid, jour),
         "pages": base.lire("SELECT chemin, SUM(n) n FROM pages WHERE plateforme=? AND jour>=? GROUP BY chemin ORDER BY n DESC LIMIT 8", pid, jour),
+        "attaques": base.lire(
+            "SELECT date(ts, 'unixepoch', 'localtime') jour, CAST(SUM(valeur) AS INTEGER) n FROM series "
+            "WHERE plateforme=? AND nom IN ('attaque_scan','attaque_connexion') AND service='' AND ts>? GROUP BY jour", pid, t - heures * 3600),
         "suspects": sorted(suspects.values(), key=lambda s: -s["n"])[:10],
     }
 
@@ -308,10 +329,12 @@ class Fiche(BaseModel):
     attendu_api: str = Field("", max_length=200)
     jeton: str = Field("", max_length=200)      # vide : garder l'actuel
     retirer_jeton: bool = False
+    stats: str = Field("", max_length=300)      # adresse du connecteur ; vide : débrancher
+    cle_stats: str = Field("", max_length=200)  # vide : garder l'actuelle
     forcer: bool = False                        # enregistrer même si le site ne répond pas
 
 
-async def valider(fiche):
+async def valider(fiche, pid=None):
     """Vérifie adresses et jeton avant d'enregistrer. Rend les premières mesures."""
     fiche.nom = fiche.nom.strip()
     if not fiche.nom:
@@ -336,6 +359,17 @@ async def valider(fiche):
             await railway.verifier_jeton(fiche.jeton.strip())
         except railway.ErreurRailway as e:
             raise HTTPException(422, f"Jeton Railway refusé : {e}") from None
+    fiche.stats = fiche.stats.strip()
+    if fiche.stats:
+        ancien = (plateformes.trouver(base, pid) or {}).get("stats") if pid else ""
+        try:
+            fiche.stats = await plateformes.normaliser(fiche.stats)
+            if not fiche.cle_stats.strip() and fiche.stats != ancien:  # ne jamais envoyer une clé enregistrée à une nouvelle adresse
+                raise HTTPException(422, "Utilisateurs : saisissez la clé (MONITOR_CLE) qui va avec cette adresse.")
+            if fiche.cle_stats.strip():
+                await stats.lire(fiche.stats, fiche.cle_stats.strip())
+        except (ValueError, stats.ErreurStats) as e:
+            raise HTTPException(422, f"Utilisateurs : {e}") from None
     return mesures
 
 
@@ -348,6 +382,8 @@ def demarrer(pid, mesures, taches):
     taches.add_task(hygiene, p)
     if p["jeton"]:
         taches.add_task(relever_railway, p)
+    if p["stats"]:
+        taches.add_task(relever_stats, p)
     return {"id": pid}
 
 
@@ -361,7 +397,7 @@ async def ajouter(fiche: Fiche, taches: BackgroundTasks):
 async def modifier(pid: str, fiche: Fiche, taches: BackgroundTasks):
     if not plateformes.trouver(base, pid):
         raise HTTPException(404)
-    mesures = await valider(fiche)
+    mesures = await valider(fiche, pid)
     plateformes.modifier(base, pid, fiche)
     return demarrer(pid, mesures, taches)
 

@@ -6,7 +6,7 @@ let site = null, apres = () => {};
 
 export function ouvrirFiche(p) {
   site = p;
-  const { site: s, api: a } = p?.reglages || {};
+  const { site: s, api: a, stats } = p?.reglages || {};
   $("d-titre").textContent = p ? `Modifier ${p.nom}` : "Ajouter un site";
   $("f-valider").textContent = p ? "Enregistrer" : "Ajouter";
   $("f-nom").value = p?.nom || "";
@@ -16,6 +16,9 @@ export function ouvrirFiche(p) {
   $("f-attendu-api").value = a?.attendu || "";
   $("f-jeton").value = "";
   $("f-jeton").placeholder = p?.railway ? "Enregistré. Laisser vide pour le garder." : "";
+  $("f-stats").value = stats || "";
+  $("f-cle-stats").value = "";
+  $("f-cle-stats").placeholder = stats ? "Enregistrée. Laisser vide pour la garder." : "";
   $("f-retirer").checked = false;
   $("f-retirer-ligne").hidden = !p?.railway;
   $("f-supprimer").hidden = !p;
@@ -49,6 +52,7 @@ function enregistrer(forcer) {
     nom: $("f-nom").value, site: $("f-site").value, attendu_site: $("f-attendu-site").value,
     api: $("f-api").value, attendu_api: $("f-attendu-api").value,
     jeton: $("f-jeton").value, retirer_jeton: $("f-retirer").checked, forcer,
+    stats: $("f-stats").value, cle_stats: $("f-cle-stats").value,
   };
   return executer(() => envoyer(site ? "PUT" : "POST", `/api/plateformes${site ? `/${site.id}` : ""}`, corps), "Vérification…");
 }

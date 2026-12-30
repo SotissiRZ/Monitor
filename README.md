@@ -36,7 +36,8 @@ Garder **une seule instance** du backend : deux enverraient les alertes en doubl
 |---|---|
 | E-mail (Brevo) | Valider l'expéditeur dans Brevo, créer une clé API (`xkeysib-…`, pas la clé SMTP), remplir `BREVO_API_KEY`, `ALERTE_EMAIL_DE` et `ALERTE_EMAIL_A`, relancer, puis « Tester les alertes » dans « Réglages » |
 | Signe de vie | healthchecks.io : période 1 min, délai de grâce 5 min, copier l'URL de ping |
-| Données Railway | Dans chaque projet Railway : Settings > Tokens, environnement production. Le saisir dans « Modifier », sur la page du site |
+| Utilisateurs | Installer le connecteur sur chaque site : [connecteurs/django](connecteurs/django/README.md) |
+| Trafic et ressources (Railway) | Dans chaque projet Railway : Settings > Tokens, environnement production. Le saisir dans « Modifier », sur la page du site |
 
 ## Développer
 

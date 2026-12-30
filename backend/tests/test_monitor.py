@@ -2,6 +2,7 @@ import asyncio
 import json
 import os
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, UTC
 
 os.environ.update(MOT_DE_PASSE="mot-de-passe-de-test")
@@ -12,7 +13,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from app import alertes, config, courbes, main, plateformes, railway, sondes
+from app import alertes, config, courbes, main, plateformes, railway, securite, sondes, stats
 from app.base import Base
 
 ZF = next(p for p in config.PLATEFORMES_INITIALES if p["id"] == "zinafast")
@@ -79,23 +80,30 @@ def test_lenteur(base):
 def test_hygiene(base):
     base.poser("certificat:zinafast:site", 2)
     base.poser("domaine:zinafast", 20)
-    base.poser("securite:zinafast", {"expose": ["https://x/.env"], "debug": True, "manquants": ["CSP"], "cloudflare": False})
+    base.poser("controles:zinafast", [
+        {"id": "fichiers", "nom": "Fichiers sensibles", **securite.resultat("critique", "Exposés", "https://x/.env", "Bloquer")},
+        {"id": "entetes", "nom": "En-têtes", **securite.resultat("moyenne", "0 sur 6", "CSP", "Ajouter")},
+        {"id": "cors", "nom": "CORS", **securite.resultat("inconnu", "Inconnu", "")}])
     o = passe(base)
     assert o["certificat:zinafast:site"]["gravite"] == "critique"
-    assert {"domaine:zinafast", "fuite:zinafast", "debug:zinafast"} <= o.keys()
-    assert o["entetes:zinafast"]["a_envoyer"] == ""           # un conseil ne dérange personne
+    assert o["domaine:zinafast"]["gravite"] == "moyenne" and o["securite:fichiers:zinafast"]["gravite"] == "critique"
+    assert "securite:entetes:zinafast" not in o               # une amélioration se lit dans l'interface, sans e-mail
+    b = securite.bilan(base, ZF)
+    assert b["note"] == 100 - 40 - 5 - 40 - 5 and len(b["controles"]) == 5
+    assert securite.bilan(base, {**ZF, "id": "autre"})["note"] is None
 
 
 def test_journaux_trafic_visiteurs_attaques(base):
-    mem = railway.Memoire()
+    mem, fin = railway.Memoire(), T // 300 * 300 + 300
     logs = [log(1), log(2, "/salons?x=1"), log(3, "/_next/static/a.js"), log(4, ua="Googlebot"), log(5, ip="2.2.2.2"),
-            log(6, ua="Monitor/1.0"), log(7, age=5000)]
+            log(6, ua="Monitor/1.0"), log(7, ua="ZSR-Monitor/1.0"), log(8, age=5000)]
     logs += [log(100 + i, f"/.env{i}", 404, "6.6.6.6") for i in range(12)]
     logs += [log(200 + i, "/api/auth/login", 401, "7.7.7.7", "POST", host="api.zinafast.com") for i in range(12)]
-    classes, durees = railway.analyser(base, mem, ZF, logs, T)
-    assert classes == {"2xx": 5, "4xx": 24} and len(durees) == 29
+    railway.analyser(base, mem, ZF, logs, fin - 1200, fin)
+    n = {r["nom"]: r["n"] for r in base.lire("SELECT nom, SUM(valeur) n FROM series GROUP BY nom")}
+    assert (n["2xx"], n["4xx"], n["attaque_scan"], n["attaque_connexion"]) == (5, 24, 12, 12)
+    assert base.un("SELECT COUNT(*) FROM series WHERE nom='trafic'") == 4        # les tranches calmes valent zéro
     assert base.un("SELECT COUNT(*) FROM visites") == 2
-    assert not railway.analyser(base, mem, ZF, logs, T)[0]    # aucune ligne comptée deux fois
     assert "1.1.1.1" not in "\n".join(base.cx.iterdump())
     o = passe(base, T, mem)
     assert "6.6.6.6" in o["scan:zinafast"]["detail"] and "7.7.7.7" in o["connexions:zinafast"]["detail"]
@@ -133,13 +141,15 @@ def test_collecte_railway_complete(base, monkeypatch):
         if requete is railway.Q_METRIQUES:
             return {"metrics": [{"measurement": m, "tags": {"serviceId": "a"}, "values": [{"ts": 1, "value": 9}, {"ts": 2, "value": x}]}
                                 for m, x in (("CPU_USAGE", 1), ("CPU_LIMIT", 8), ("MEMORY_USAGE_GB", .5), ("MEMORY_LIMIT_GB", 1))]}
-        return {"httpLogs": [log(1, "/"), log(2, "/x", 500)]}
+        assert v["a"].endswith("Z") and v["n"] == railway.PAR_PAGE               # sans ancre, l'API ne rend que la dernière minute
+        return {"httpLogs": [log(1, "/", age=400), log(2, "/x", 500, age=400)]}
     monkeypatch.setattr(railway, "_appel", faux)
     r = asyncio.run(railway.collecter(base, railway.Memoire(), ZF, "jeton"))
+    asyncio.run(railway.collecter(base, railway.Memoire(), ZF, "jeton"))        # redémarrage : rien n'est compté deux fois
     web, pg = r["services"]
     assert (web["cpu"], web["memoire"], pg["disque"], pg["cpu"]) == (12.5, 50.0, 50.0, None)
-    assert base.un("SELECT valeur FROM series WHERE nom='5xx'") == 1
-    assert base.un("SELECT valeur FROM series WHERE nom='pct_5xx'") == 50 and base.un("SELECT valeur FROM series WHERE nom='trafic'") == .4
+    assert base.un("SELECT SUM(valeur) FROM series WHERE nom='5xx'") == 1
+    assert base.un("SELECT MAX(valeur) FROM series WHERE nom='pct_5xx'") == 50 and base.un("SELECT MAX(valeur) FROM series WHERE nom='trafic'") == .4
 
 
 def test_notification_reessayee_puis_vidée(base, monkeypatch):
@@ -226,11 +236,26 @@ def test_site_supprime_ne_revient_pas(base):
     assert not plateformes.trouver(base, "discame")
 
 
-def test_redemarrage_ne_recompte_pas_le_trafic(base):
-    base.ecrire("INSERT INTO series VALUES(?,?,?,?,?)", T - 60, "zinafast", "", "2xx", 1)
-    mem = railway.Memoire()
-    classes, _ = railway.analyser(base, mem, ZF, [log(1, age=200), log(2, age=10)], T)
-    assert classes == {"2xx": 1} and len(mem.recents("zinafast")) == 2
+def test_journaux_page_par_page(monkeypatch):
+    lignes = [log(i, age=i) for i in range(25)]
+
+    async def faux(c, jeton, requete, d, a, n):
+        ancre = railway.horodatage(a)
+        return {"httpLogs": [x for x in lignes if railway.horodatage(x["timestamp"]) <= ancre][:n]}
+    monkeypatch.setattr(railway, "_appel", faux)
+    monkeypatch.setattr(railway, "PAR_PAGE", 10)
+    lus, coupe = asyncio.run(railway.lire_journaux(None, "j", "d", T - 9999, T + 1))
+    assert len(lus) == 25 and not coupe
+    lus, _ = asyncio.run(railway.lire_journaux(None, "j", "d", T - 5, T + 1))
+    assert len(lus) == 10                                                        # assez loin : on s'arrête
+    monkeypatch.setattr(railway, "PAGES_MAX", 2)
+    assert asyncio.run(railway.lire_journaux(None, "j", "d", T - 9999, T + 1))[1]
+
+
+def test_base_partagee_entre_fils(base):
+    with ThreadPoolExecutor(8) as fils:
+        res = list(fils.map(lambda i: plateformes.lister(base) if i % 2 else base.etat("amorce"), range(4000)))
+    assert all(r is True or len(r) == 3 for r in res)
 
 
 def test_courbes(base):
@@ -301,3 +326,139 @@ def test_comparaison_et_barres(base):
     assert c.get("/api/comparaison", params={"debut": T - 3600, "fin": T}).status_code == 200
     cible = c.get("/api/etat").json()["plateformes"][0]["cibles"][0]
     assert len(cible["barre"]) == 24 and len(c.get("/api/plateformes/zinafast").json()["jours"]["site"]) == 30
+
+
+# ---------- Audit de sécurité ----------
+
+def audit(monkeypatch, repondre):
+    """Lance l'audit contre un faux site ; `repondre(requête)` rend une réponse httpx."""
+    monkeypatch.setattr(securite, "client", lambda **kw: httpx.AsyncClient(transport=httpx.MockTransport(repondre), follow_redirects=kw["follow_redirects"]))
+    monkeypatch.setattr(securite, "_accepte_ancien_tls", lambda hote: hote.startswith("api."))
+    p = {"site": {"url": "https://www.ex.test/"}, "api": {"url": "https://api.ex.test/sante"}}
+    return {c["id"]: c for c in asyncio.run(securite.auditer(p))}
+
+
+def test_audit_site_mal_protege(monkeypatch):
+    cle = "sk_live_" + "a" * 24
+
+    def repondre(q):
+        h, chemin = q.url.host, q.url.path
+        if h == "dns.google":
+            return httpx.Response(200, json={"Status": 3})
+        if chemin == "/.env":
+            return httpx.Response(200, text="SECRET_KEY=abc")
+        if chemin == "/app.js":
+            return httpx.Response(200, text=f'x="{cle}"')
+        if chemin == "/app.js.map":
+            return httpx.Response(200, text='{"version":3}')
+        if chemin == "/admin/login/":
+            return httpx.Response(200, text="csrfmiddlewaretoken", headers={"set-cookie": "sessionid=1; Path=/"})
+        if chemin == "/api/version/":
+            return httpx.Response(200, text='{"keys_detected":{}}')
+        if chemin == "/openapi.json":
+            return httpx.Response(200, text='{"openapi": "3.1"}')
+        if "inexistante" in chemin:
+            return httpx.Response(404, text="DEBUG = True")
+        if chemin in ("/", "/sante"):
+            return httpx.Response(200, text='<script src="/app.js"></script>', headers={
+                "access-control-allow-origin": q.headers.get("origin", ""), "access-control-allow-credentials": "true", "server": "nginx/1.18"})
+        return httpx.Response(404)
+    r = audit(monkeypatch, repondre)
+    assert {i for i, c in r.items() if c["ton"] == "critique"} == {"fichiers", "cles", "debug"}
+    assert {i for i, c in r.items() if c["ton"] == "haute"} == {"https", "cors"}
+    assert {i for i, c in r.items() if c["ton"] == "moyenne"} == set(r) - {"fichiers", "cles", "debug", "https", "cors"}
+    assert cle not in json.dumps(r) and "abc" not in json.dumps(r)               # jamais la valeur du secret
+    assert all(c["corriger"] for c in r.values())
+
+
+def test_audit_site_sain(monkeypatch):
+    def repondre(q):
+        if q.url.host == "dns.google":
+            t = "v=DMARC1; p=reject" if q.url.params["name"].startswith("_dmarc") else "v=spf1 -all"
+            return httpx.Response(200, json={"Status": 0, "Answer": [{"type": 16, "data": f'"{t}"'}]})
+        if q.url.scheme == "http":
+            return httpx.Response(308, headers={"location": "https://www.ex.test/"})
+        if q.url.path in ("/", "/sante"):
+            return httpx.Response(200, text="<html>", headers={
+                "strict-transport-security": "x", "content-security-policy": "frame-ancestors 'none'", "x-content-type-options": "nosniff",
+                "referrer-policy": "x", "permissions-policy": "x", "cf-ray": "1", "server": "cloudflare"})
+        return httpx.Response(200, text="<html>page introuvable</html>")         # un 200 sur tout n'est pas une fuite
+    r = audit(monkeypatch, repondre)
+    assert {i for i, c in r.items() if c["ton"] != "ok"} == {"chiffrement"}
+
+
+def test_audit_impossible_reste_inconnu(monkeypatch):
+    def repondre(q):
+        raise httpx.ConnectTimeout("lent")
+    assert {c["ton"] for i, c in audit(monkeypatch, repondre).items() if i != "chiffrement"} == {"inconnu"}
+
+
+def test_version_django():
+    assert securite.version_django("5.0.6", "2026-12")["ton"] == "haute"
+    assert securite.version_django("5.2.17", "2026-12")["ton"] == "ok"
+    assert securite.version_django("3.2", "2026-12")["ton"] == "haute" and securite.version_django("9.0", "2026-12")["ton"] == "inconnu"
+
+
+# ---------- Utilisateurs ----------
+
+def releve(admins=2, h24=1, j30=30):
+    return {"utilisateurs": {"total": 500, "inscrits": {"h24": h24, "j7": 7, "j30": j30}, "connectes": None, "par_jour": []},
+            "activite": [], "administrateurs": admins, "django": "5.2.17"}
+
+
+def test_alertes_utilisateurs(base):
+    base.ecrire("UPDATE plateformes SET stats='https://x/' WHERE id='zinafast'")
+    stats.enregistrer(base, "zinafast", releve())
+    assert not {"admins:zinafast", "inscriptions:zinafast"} & passe(base).keys()
+    stats.enregistrer(base, "zinafast", releve(admins=3, h24=60, j30=90))
+    o = passe(base)
+    assert o["admins:zinafast"]["gravite"] == "haute" and "inscriptions:zinafast" in o
+    base.ecrire("UPDATE alertes SET acquittee=1 WHERE cle='admins:zinafast'")
+    assert "admins:zinafast" not in passe(base)                                   # accepté par l'utilisateur
+    base.poser("source_stats:zinafast", {"echecs": 3, "erreur": "404"})
+    assert "source_stats:zinafast" in passe(base)
+    c = courbes.construire(base, plateformes.trouver(base, "zinafast"), T - 3600, T + 60)
+    assert "utilisateurs" in [g["id"] for g in c["graphes"]]
+
+
+def test_releve_ne_garde_que_des_nombres(monkeypatch):
+    recu = {}
+
+    def repondre(q):
+        recu["auth"] = q.headers["authorization"]
+        if q.url.path == "/ok":
+            return httpx.Response(200, json={**releve(), "emails": ["x@y.test"]})
+        return httpx.Response(404 if q.url.path == "/non" else 200, text="<html>")
+    monkeypatch.setattr(stats, "client", lambda **kw: httpx.AsyncClient(transport=httpx.MockTransport(repondre)))
+    r = asyncio.run(stats.lire("https://x.test/ok", "cle"))
+    assert "emails" not in r and r["utilisateurs"]["total"] == 500 and recu["auth"] == "Bearer cle"
+    for chemin in ("non", "html"):
+        with pytest.raises(stats.ErreurStats):
+            asyncio.run(stats.lire(f"https://x.test/{chemin}", "cle"))
+
+
+def test_cle_enregistree_jamais_envoyee_ailleurs(monkeypatch):
+    async def mesure_ok(*_):
+        return {"ok": True, "code": 200, "ms": 5, "detail": ""}
+
+    async def rien(*_):
+        return None
+
+    async def adresse(url):
+        return url
+    for objet, nom, f in ((sondes, "controler", mesure_ok), (main, "hygiene", rien), (main, "relever_stats", rien),
+                          (stats, "lire", rien), (plateformes, "normaliser", adresse)):
+        monkeypatch.setattr(objet, nom, f)
+    main.essais.clear()
+    c = TestClient(main.app)
+    c.post("/api/connexion", json={"mot_de_passe": "mot-de-passe-de-test"})
+    f = {"nom": "Boutik", "site": "https://b.test/", "stats": "https://b.test/s/"}
+    assert c.post("/api/plateformes", json=f).status_code == 422
+    assert c.post("/api/plateformes", json={**f, "cle_stats": "cle-tres-secrete"}).status_code == 201
+    assert "cle-tres-secrete" not in c.get("/api/etat").text and plateformes.cle_stats(main.base, "boutik") == "cle-tres-secrete"
+    assert c.put("/api/plateformes/boutik", json=f).status_code == 200           # même adresse : clé conservée
+    assert plateformes.cle_stats(main.base, "boutik") == "cle-tres-secrete"
+    assert c.put("/api/plateformes/boutik", json={**f, "stats": "https://pirate.test/"}).status_code == 422
+    assert c.put("/api/plateformes/boutik", json={**f, "stats": ""}).status_code == 200
+    assert main.base.un("SELECT cle_stats FROM plateformes WHERE id='boutik'") == ""
+    c.delete("/api/plateformes/boutik")
