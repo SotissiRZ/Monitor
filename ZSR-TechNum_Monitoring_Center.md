@@ -170,7 +170,7 @@ Un menu, toujours visible à gauche (derrière un bouton sur téléphone), mène
 
 Une barre fine en bas de chaque page rappelle les chiffres clés : sites surveillés, en ligne, problèmes, disponibilité sur 24 h, vitesse moyenne et heure de la dernière vérification.
 
-Une pastille rouge signale les incidents ouverts dans le menu, et la cloche, en haut à droite, liste les problèmes et les réglages indispensables manquants. Son chiffre ne compte que les nouveautés et s'efface à l'ouverture.
+Une pastille rouge signale les incidents ouverts dans le menu, et la cloche, en haut à droite, liste les problèmes et les réglages indispensables manquants. Elle ne montre que les nouveautés : une fois vue, une notification n'y revient plus, sauf si le problème s'aggrave. Il reste dans « Incidents » jusqu'à sa résolution.
 
 ### Rapport
 

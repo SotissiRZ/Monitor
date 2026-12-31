@@ -42,6 +42,7 @@ button.icone{padding:0;width:36px;justify-content:center;border-color:transparen
 #ouvrir-notifs .compteur{position:absolute;top:-1px;right:-3px;min-width:18px;padding:0 4px;line-height:18px;font-size:11px}
 #notifs-menu{width:min(360px,calc(100vw - 24px));max-height:min(520px,calc(100vh - 80px));overflow-y:auto}#notifs-menu p{padding:8px 10px;font-size:15px}
 #notifs-menu a,#notifs-menu .rien{display:flex;gap:11px;align-items:flex-start;padding:10px;border-radius:7px;color:var(--encre);font-size:14px}#notifs-menu .rien{color:var(--doux);align-items:center}#notifs-menu a:hover{background:var(--creux);text-decoration:none}
+#notifs-menu .tout{justify-content:center;margin-top:4px;color:var(--accent);font-weight:600}
 #notifs-menu a>span:last-child{display:grid;gap:2px;min-width:0}#notifs-menu small{color:var(--doux);font-size:12.5px;line-height:1.4}
 .volet{position:absolute;right:0;top:calc(100% + 6px);width:264px;padding:6px;background:var(--carte);border:1px solid var(--trait);border-radius:10px;box-shadow:0 10px 30px rgba(5,9,14,.18)}
 #compte-qui{display:flex;align-items:center;gap:11px;padding:8px 10px 10px;margin-bottom:6px;border-bottom:1px solid var(--trait);font-size:14px;overflow-wrap:anywhere}#compte-qui>span{display:grid;min-width:0}#compte-qui small{color:var(--doux);font-size:12.5px}

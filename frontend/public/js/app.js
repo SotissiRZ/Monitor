@@ -2,7 +2,7 @@
 import { api, envoyer } from "./api.js";
 import { annoncer, avatar, badge } from "./composants.js";
 import { fermerCourbes } from "./courbes.js";
-import { $, duree, el, ms, pastille, pct } from "./dom.js";
+import { $, duree, el, ms, pastille, pct, pluriel } from "./dom.js";
 import { GRAVITES, administration, chiffres, cible, courriels, etat, reelles, situation, verdict } from "./etat.js";
 import { brancherFiche, ouvrirFiche } from "./fiche.js";
 import { icone } from "./icones.js";
@@ -40,19 +40,24 @@ function volet(nom) {
 }
 
 // Cloche : les problèmes des sites, puis les réglages indispensables qui manquent.
-// Le chiffre ne compte que le nouveau : ouvrir la liste marque tout comme vu, sur cet appareil. Un problème qui s'aggrave redevient nouveau.
+// Seul le nouveau est compté et listé : ouvrir la liste marque tout comme vu, sur cet appareil, et une notification vue n'y revient plus.
+// Le problème reste dans « Incidents ». S'il s'aggrave, il redevient nouveau.
+let montrees = [];
 function rendreCloche() {
   const lignes = [
     ...reelles().map(a => [a.gravite, a.titre, `${GRAVITES[a.gravite]} · depuis ${duree(etat.donnees.maintenant - a.debut)}`, `#/resoudre/${a.plateforme}/${encodeURIComponent(a.cle)}`, `${a.id}:${a.gravite}`]),
     ...[{ nom: "Alertes par e-mail", ...courriels() }, ...administration().slice(1)].filter(b => b.ton === "critique").map(b => ["moyenne", b.nom, b.texte, "#/reglages", b.nom])];
   const cles = lignes.map(l => l[4]), connues = JSON.parse(localStorage.getItem("vues") || "[]");
-  const vues = $("notifs-menu").hidden ? connues.filter(c => cles.includes(c)) : cles, neuves = cles.length - vues.length;
+  const ouverte = !$("notifs-menu").hidden, vues = ouverte ? cles : connues.filter(c => cles.includes(c)), neuves = cles.length - vues.length;
+  if (ouverte) montrees = cles.filter(c => montrees.includes(c) || !connues.includes(c));
+  const liste = lignes.filter(l => montrees.includes(l[4])), restent = reelles().length;
   localStorage.setItem("vues", JSON.stringify(vues));
   $("ouvrir-notifs").setAttribute("aria-label", neuves ? `Notifications : ${neuves} à voir` : "Notifications");
   $("ouvrir-notifs").replaceChildren(...[icone("cloche"), neuves > 0 && el("span", { class: "compteur" }, neuves > 9 ? "9+" : String(neuves))].filter(Boolean));
-  $("notifs-menu").replaceChildren(el("p", {}, el("strong", {}, "Notifications")), ...(lignes.length
-    ? lignes.map(([ton, titre, texte, href]) => el("a", { href }, pastille(ton), el("span", {}, el("strong", {}, titre), el("small", {}, texte))))
-    : [el("p", { class: "rien" }, pastille("ok"), "Rien à signaler.")]));
+  $("notifs-menu").replaceChildren(el("p", {}, el("strong", {}, "Notifications")), ...(liste.length
+    ? liste.map(([ton, titre, texte, href]) => el("a", { href }, pastille(ton), el("span", {}, el("strong", {}, titre), el("small", {}, texte))))
+    : [el("p", { class: "rien" }, pastille("ok"), restent ? "Rien de nouveau." : "Rien à signaler.")]),
+    ...(restent ? [el("a", { class: "tout", href: "#/incidents" }, pluriel(restent, "problème encore ouvert", "problèmes encore ouverts"))] : []));
 }
 
 function rendreMenu() {
@@ -160,7 +165,7 @@ $("voile").addEventListener("click", () => menu(false));
 $("menu").addEventListener("click", ev => { if (ev.target.closest("a")) menu(false); });
 addEventListener("keydown", ev => { if (ev.key !== "Escape") return; menu(false); const v = VOLETS.find(n => !$(`${n}-menu`).hidden); if (v) { volet(); $(`ouvrir-${v}`).focus(); } });
 for (const v of VOLETS) {
-  $(`ouvrir-${v}`).addEventListener("click", () => { volet($(`${v}-menu`).hidden && v); rendreCloche(); });
+  $(`ouvrir-${v}`).addEventListener("click", () => { montrees = []; volet($(`${v}-menu`).hidden && v); rendreCloche(); });
   $(`${v}-menu`).addEventListener("click", ev => { if (ev.target.closest("a")) volet(); });
 }
 document.addEventListener("pointerdown", ev => { if (!ev.target.closest(".deroulant")) volet(); });
