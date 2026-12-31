@@ -41,14 +41,17 @@ function trafic(p, d, domaine) {
   const total = Object.values(d.codes).reduce((a, b) => a + b, 0), n = c => d.codes[c] || 0;
   const cf = p.cloudflare && carte(null, etatCloudflare(p), "large");
   if (!p.visites) return [cf || carte(null, mesurerVisites(p, domaine), "large"), ...utilisateurs(p)];
-  return [
-    ...(p.reglages.stats ? utilisateurs(p) : []),
+  const demi = [
     carte("Visiteurs par jour (estimation)", d.visiteurs.length ? colonnes(d.visiteurs, 30, "visiteurs") : vide("inconnu", "Aucun visiteur relevé")),
     Object.keys(d.pays).length > 0 && carte("Pays d'où viennent les demandes", barres(Object.entries(d.pays).map(([c, v]) => [nomPays(c), v]))),
     d.menaces.some(m => m.n) && carte("Menaces bloquées par jour", colonnes(d.menaces, 30, "menaces")),
     p.visites !== "cloudflare" && carte("Pages les plus vues", d.pages.length ? barres(d.pages.map(v => [v.chemin, v.n])) : vide("inconnu", "Aucune page relevée")),
     d.sources.length > 0 && carte("D'où viennent-ils ?", barres(d.sources.map(v => [v.nom, v.n]))),
-    d.appareils.length > 0 && carte("Sur quel appareil ?", barres(d.appareils.map(v => [v.nom, v.n]))),
+    d.appareils.length > 0 && carte("Sur quel appareil ?", barres(d.appareils.map(v => [v.nom, v.n])))].filter(Boolean);
+  if (demi.length % 2) demi.at(-1).classList.add("large"); // pas de vide à droite
+  return [
+    ...(p.reglages.stats ? utilisateurs(p) : []),
+    ...demi,
     cf || !p.mesure && carte(null, mesurerVisites(p, domaine), "large"),
     p.railway && carte("Ce que reçoivent les visiteurs", total ? [barres([["Page affichée", n("2xx")], ["Envoyé vers une autre page", n("3xx")], ["Page introuvable ou refusée", n("4xx")], ["Panne du serveur", n("5xx"), "critique"]]),
       el("p", { class: "doux" }, `95 % des visiteurs attendent moins de ${ms(d.p95)}.${d.services.tronque ? " Trafic élevé : chiffres partiels." : ""}`)] : vide("inconnu", "Aucune visite relevée"), "large"),

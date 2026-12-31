@@ -856,6 +856,9 @@ def faux_cloudflare(monkeypatch):
         return httpx.Response(200, json={"data": {"viewer": {"zones": [{"httpRequests1dGroups": [
             {"dimensions": {"date": JOUR}, "uniq": {"uniques": 42}, "sum": {"pageViews": 100, "threats": 3, "countryMap": [{"clientCountryName": "BF", "requests": 9}]}}]}]}}})
     monkeypatch.setattr(cloudflare, "client_api", lambda: httpx.AsyncClient(transport=httpx.MockTransport(repondre)))
+    nuage = {"cf-ray": "1"}
+    monkeypatch.setattr(cloudflare, "client", lambda **_: httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(200, headers=nuage))))
+    return nuage
 
 
 def test_visiteurs_par_cloudflare(sans_reseau, faux_cloudflare):
@@ -877,6 +880,27 @@ def test_visiteurs_par_cloudflare(sans_reseau, faux_cloudflare):
     assert c.delete(f"/api/plateformes/{un}/cloudflare").status_code == 200
     assert c.put(f"/api/plateformes/{deux}", json={"nom": "deux", "site": "https://neuf.test/"}).status_code == 200  # autre domaine : clé oubliée
     assert not any(p["cloudflare"] or p["visites"] for p in c.get("/api/etat").json()["plateformes"])
+
+
+def test_cloudflare_ignore_sans_nuage_orange(sans_reseau, faux_cloudflare):
+    c = client("nuage@test.fr")
+    pid = c.post("/api/plateformes", json={"nom": "un", "site": "https://www.un.test/"}).json()["id"]
+
+    def lire():
+        asyncio.run(main.cycle_cloudflare())
+        return c.get("/api/etat").json()["plateformes"][0], c.get(f"/api/plateformes/{pid}").json()
+    faux_cloudflare.clear()
+    c.post(f"/api/plateformes/{pid}/cloudflare", json={"cle": "bonne"})
+    p, d = lire()
+    assert (p["cloudflare"], p["proxy_cf"], p["visites"], p["visiteurs"], d["pays"], d["menaces"]) == (True, False, None, None, {}, [])
+    faux_cloudflare["cf-ray"] = "1"
+    p, d = lire()
+    assert (p["proxy_cf"], p["visites"], p["visiteurs"], d["pays"]) == (True, "cloudflare", 42, {"BF": 9})
+    assert lire()[0]["proxy_cf"] and main.base.etat(f"cloudflare:{pid}")["depuis"] == JOUR  # le passé du domaine n'est pas celui du site
+    # L'hébergeur voit aussi le site : ses visiteurs priment, Cloudflare garde les pays et les menaces.
+    main.base.ecrire("INSERT INTO visites VALUES(?,?,'x')", time.strftime("%Y-%m-%d"), pid)
+    fiche = {**main.plateformes.trouver(main.base, pid), "jeton": True}
+    assert main.origine_visites(fiche, None) == "hebergeur"
 
 
 @pytest.mark.parametrize(("ns", "gere", "nom"), [

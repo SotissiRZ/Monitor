@@ -159,9 +159,10 @@ export function mesurerVisites(p, d) {
 }
 
 export const etatCloudflare = p => el("div", { class: "ligne" },
-  el("div", {}, el("strong", {}, p.source_cf?.erreur ? "Cloudflare : lecture impossible" : p.visites === "cloudflare" ? "Chiffres lus chez Cloudflare" : "Cloudflare est connecté"),
-    el("p", { class: "doux" }, p.source_cf?.erreur || (p.visites === "cloudflare" ? "Pour tout le nom de domaine, et une partie des robots est comptée : la réalité est plus basse. Mis à jour tous les quarts d'heure, en journées UTC."
-      : p.visites ? "Une autre source, plus précise, est utilisée pour ce site." : "Aucune visite n'y passe encore. Vérifiez que le nuage est orange dans Cloudflare (DNS, Enregistrements), puis patientez un quart d'heure."))),
+  el("div", {}, el("strong", {}, p.source_cf?.erreur ? "Cloudflare : lecture impossible" : p.proxy_cf === false ? "Cloudflare ne voit pas encore ce site" : p.visites === "cloudflare" ? "Chiffres lus chez Cloudflare" : "Cloudflare est connecté"),
+    el("p", { class: "doux" }, p.source_cf?.erreur || (p.proxy_cf === false ? `${p.visites ? "Vos visiteurs sont comptés par une autre source. " : ""}La clé marche, mais les visites n'y passent pas : ses chiffres sont ignorés. Pour l'activer, passez au orange le nuage de ce site dans Cloudflare (DNS, Enregistrements). Déconseillé si le site est chez Vercel.`
+      : p.visites === "cloudflare" ? "Pour tout le nom de domaine, et une partie des robots est comptée : la réalité est plus basse. Mis à jour tous les quarts d'heure, en journées UTC."
+      : p.visites ? "Il donne les pays et les menaces bloquées, pour tout le nom de domaine. Les visiteurs viennent d'une autre source, plus précise." : "Les premiers chiffres arrivent d'ici quelques heures."))),
   el("button", { onclick: async () => { try { await envoyer("DELETE", `/api/plateformes/${p.id}/cloudflare`); annoncer("Cloudflare est débranché de ce site."); etat.recharger(); } catch (e) { annoncer(e.message, "critique"); } } }, "Débrancher"));
 
 const regions = new Intl.DisplayNames("fr", { type: "region" });

@@ -54,8 +54,8 @@ async def trouver_zone(c, cle, url):
     return None
 
 
-async def relever(c, cle, zone):
-    debut = (datetime.now(UTC) - timedelta(days=JOURS - 1)).strftime("%Y-%m-%d")
+async def relever(c, cle, zone, depuis=""):
+    debut = max(depuis, (datetime.now(UTC) - timedelta(days=JOURS - 1)).strftime("%Y-%m-%d"))
     d = await _appel(c, cle, "POST", "/graphql", json={"query": Q_JOURS, "variables": {"z": zone, "d": debut}})
     try:
         groupes = d["data"]["viewer"]["zones"][0]["httpRequests1dGroups"]
@@ -68,6 +68,20 @@ async def relever(c, cle, zone):
                           for g in groupes]}
     except (KeyError, IndexError, TypeError):
         raise ErreurCloudflare("Cloudflare a donné une réponse inattendue.") from None
+
+
+async def passage(url, avant):
+    """Les visites du site passent-elles par Cloudflare, et depuis quel jour si Monitor a vu le changement ?
+
+    Cloudflare compte tout le domaine : avant ce jour, ses chiffres viennent d'autres adresses que celle du site.
+    """
+    try:
+        async with client() as c, c.stream("GET", url) as rep:
+            proxy = "cf-ray" in rep.headers
+    except httpx.HTTPError:  # site injoignable : on garde ce qu'on savait
+        return {"proxy": avant.get("proxy", False), "depuis": avant.get("depuis", "")}
+    change = proxy and avant.get("proxy") is False
+    return {"proxy": proxy, "depuis": datetime.now(UTC).strftime("%Y-%m-%d") if change else avant.get("depuis", "") if proxy else ""}
 
 
 def client_api():

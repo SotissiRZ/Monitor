@@ -170,10 +170,12 @@ async def relever_cloudflare(p):
     try:
         cle = plateformes.cle_cf(base, pid)
         async with cloudflare.client_api() as c:
-            zone = (base.etat(f"cloudflare:{pid}") or {}).get("zone") or await cloudflare.trouver_zone(c, cle, p["site"]["url"])
+            avant = base.etat(f"cloudflare:{pid}") or {}
+            zone = avant.get("zone") or await cloudflare.trouver_zone(c, cle, p["site"]["url"])
             if not zone:
                 raise cloudflare.ErreurCloudflare("Cette clé ne donne plus accès à votre nom de domaine.")
-            releve = await cloudflare.relever(c, cle, zone)
+            passage = await cloudflare.passage(p["site"]["url"], avant)
+            releve = {**await cloudflare.relever(c, cle, zone, passage["depuis"]), **passage}
         if (plateformes.trouver(base, pid) or {}).get("cf"):  # débranché pendant la lecture ?
             base.poser(f"cloudflare:{pid}", releve)
             base.poser(f"source_cf:{pid}", {"erreur": ""})
@@ -546,11 +548,21 @@ def barre(cible, tranches, pas):
     return _cache[cle][1]
 
 
+def lire_cf(pid):
+    """Relevé Cloudflare, seulement si les visites du site y passent : sinon il ne compte que le reste du domaine."""
+    cf = base.etat(f"cloudflare:{pid}") or {}
+    return cf if cf.get("proxy") else None
+
+
 def origine_visites(p, mesure):
     """Une seule source par site, la plus juste d'abord : les additionner compterait deux fois la même personne."""
     if visites.active(base, p["id"]):
         return "code"
-    if any(j["visiteurs"] for j in (base.etat(f"cloudflare:{p['id']}") or {}).get("jours", [])):
+    # Les journaux de l'hébergeur ne comptent que ce site, sans les robots. Vides si seule l'API est hébergée là.
+    if p["jeton"] and base.un("SELECT 1 FROM visites WHERE plateforme=? AND jour>=? LIMIT 1", p["id"],
+                              time.strftime("%Y-%m-%d", time.localtime(time.time() - 7 * 86400))):
+        return "hebergeur"
+    if any(j["visiteurs"] for j in (lire_cf(p["id"]) or {}).get("jours", [])):
         return "cloudflare"
     return "hebergeur" if p["jeton"] else "code" if mesure else None
 
@@ -602,6 +614,7 @@ def etat(compte: Compte):
             "attaques": sum(e[1] != "requete" for e in memoire.recents(pid)) if releve_ok else None,
             "railway": jeton, "source": base.etat(f"source:{pid}"),
             "mesure": mesure, "visites": origine, "cloudflare": p["cf"], "source_cf": base.etat(f"source_cf:{pid}"),
+            "proxy_cf": (base.etat(f"cloudflare:{pid}") or {}).get("proxy"),
             "visiteurs": visiteurs, "vues": vues,
         })
     return {
@@ -627,7 +640,8 @@ def detail(pid: str, compte: Compte, heures: int = 24):
     t = int(time.time())
     jour = time.strftime("%Y-%m-%d", time.localtime(t - heures * 3600))
     origine = origine_visites(p, base.etat(f"mesure:{pid}"))
-    cf = base.etat(f"cloudflare:{pid}") if origine == "cloudflare" else None
+    releve_cf = lire_cf(pid) or {"pays": {}, "jours": []}  # pays et menaces complètent les autres sources
+    cf = releve_cf if origine == "cloudflare" else None
     ev = memoire.recents(pid)
     suspects = {}
     for _, genre, ip, chemin, _ in ev:
@@ -640,8 +654,8 @@ def detail(pid: str, compte: Compte, heures: int = 24):
         "codes": {r["nom"]: r["n"] for r in base.lire(
             "SELECT nom, SUM(valeur) n FROM series WHERE plateforme=? AND nom LIKE '_xx' AND ts>? GROUP BY nom", pid, t - heures * 3600)},
         "p95": base.un("SELECT valeur FROM series WHERE plateforme=? AND nom='p95' ORDER BY ts DESC LIMIT 1", pid),
-        "pays": cf["pays"] if cf else {},
-        "menaces": [{"jour": j["jour"], "n": j["menaces"]} for j in cf["jours"]] if cf else [],
+        "pays": releve_cf["pays"],
+        "menaces": [{"jour": j["jour"], "n": j["menaces"]} for j in releve_cf["jours"]],
         "visiteurs": [{"jour": j["jour"], "n": j["visiteurs"]} for j in cf["jours"]] if cf else base.lire(
             "SELECT jour, COUNT(*) n FROM visites WHERE plateforme=? AND jour>=? GROUP BY jour ORDER BY jour", pid, jour),
         "pages": [] if cf else base.lire("SELECT chemin, SUM(n) n FROM pages WHERE plateforme=? AND jour>=? GROUP BY chemin ORDER BY n DESC LIMIT 8", pid, jour),
