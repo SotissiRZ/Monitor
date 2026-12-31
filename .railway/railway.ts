@@ -17,7 +17,7 @@ export default defineRailway(() => {
     volumeMounts: { "/data": { ...donnees, backupSchedules: ["DAILY", "WEEKLY"] } },
     env: {
       PORT: "8000",
-      ADRESSE_PUBLIQUE: "https://${{frontend.RAILWAY_PUBLIC_DOMAIN}}",
+      ADRESSE_PUBLIQUE: "https://monitor.zsr-technum.com",
     },
   });
 

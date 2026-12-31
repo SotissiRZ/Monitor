@@ -13,7 +13,7 @@ from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Req
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
-from . import alertes, analyse, cloudflare, comptes, config, courbes, flux, plateformes, railway, rapport, securite, sondes, stats, suivis, visites
+from . import alertes, analyse, cloudflare, comptes, config, courbes, courriel, flux, plateformes, railway, rapport, securite, sondes, stats, suivis, visites
 from .base import Base
 
 logging.getLogger("httpx").setLevel(logging.WARNING)  # une ligne par contrôle noierait les vrais messages
@@ -372,11 +372,7 @@ def creer_compte(saisie: Inscription, request: Request):
 
 async def envoyer_lien(email):
     lien = f"{config.ADRESSE_PUBLIQUE}/#/lien/{comptes.creer_lien(base, email)}"
-    existe = comptes.par_email(base, email)
-    await alertes.envoyer(
-        "Choisissez un nouveau mot de passe" if existe else "Bienvenue sur Monitor : terminez votre inscription",
-        f"Bonjour,\n\n{'Pour choisir un nouveau mot de passe' if existe else 'Pour créer votre compte Monitor'}, ouvrez ce lien :\n{lien}\n\n"
-        "Il est valable 2 heures et ne sert qu'une fois. Si vous n'avez rien demandé, ignorez ce message.", email)
+    await alertes.envoyer(*courriel.lien_compte(lien, bool(comptes.par_email(base, email))), email)
 
 
 @app.post("/api/comptes/lien")
@@ -1053,7 +1049,7 @@ async def test_alerte(compte: Compte):
     if not compte["verifie"]:
         raise HTTPException(409, "Confirmez d'abord votre adresse e-mail.")
     limiter(f"test:{compte['id']}", 3, 900)
-    erreur = await alertes.envoyer("[TEST] Monitor", "🔔 Ceci est un essai : les alertes de Monitor arrivent bien.", compte["email"])
+    erreur = await alertes.envoyer(*courriel.essai(), compte["email"])
     base.ecrire("UPDATE comptes SET envoi=? WHERE id=?", erreur, compte["id"])
     if erreur:
         raise HTTPException(502, erreur if compte["admin"] else "L'e-mail n'est pas parti. Réessayez dans quelques minutes.")

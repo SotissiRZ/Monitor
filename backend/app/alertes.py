@@ -3,22 +3,20 @@
 `evaluer` rend des couples (clé, anomalie ou None). None ferme l'alerte ; une clé absente veut dire
 « je ne sais pas » et laisse l'alerte telle quelle, pour ne jamais annoncer un faux rétablissement.
 """
-import html
 import statistics
 import time
 from collections import Counter
-from urllib.parse import quote, urlsplit
+from urllib.parse import urlsplit
 
 import httpx
 
-from . import flux, plateformes, suivis
+from . import courriel, flux, plateformes, suivis
 from .config import ADRESSE_PUBLIQUE, SEUILS, env
+from .courriel import duree
 from .securite import bilan
 
 NIVEAUX = {"info": 0, "moyenne": 1, "haute": 2, "critique": 3}
-ICONES = {"info": "🔵", "moyenne": "🟡", "haute": "🟠", "critique": "🔴"}
 RAPPEL = 3600
-MOTS = {"info": "INFO", "moyenne": "À SURVEILLER", "haute": "IMPORTANT", "critique": "URGENT"}
 
 
 def anomalie(p, gravite, titre, detail, action):
@@ -330,30 +328,18 @@ def appliquer(base, resultats, maintenant=None):
             base.ecrire("UPDATE alertes SET fin=?, a_envoyer=? WHERE id=?", maintenant, "fin" if o["envoyee"] else "", o["id"])
 
 
-def duree(s):
-    return f"{s // 60} min" if s < 3600 else f"{s // 3600} h {s % 3600 // 60:02d}" if s < 86400 else f"{s // 86400} j {s % 86400 // 3600} h"
-
-
-def message(a):
-    if a["a_envoyer"] == "fin":
-        return f"✅ C'EST RÉGLÉ — {a['titre']} (durée : {duree(a['fin'] - a['debut'])})"
-    tete = f"{ICONES[a['gravite']]} {MOTS[a['gravite']]}" + (" (rappel)" if a["a_envoyer"] == "rappel" else "")
-    return f"{tete} — {a['titre']}\n{a['detail']}\n➡️ À faire : {a['action']}"\
-        + (f"\n🔧 Les étapes : {ADRESSE_PUBLIQUE}/#/resoudre/{a['plateforme']}/{quote(a['cle'], safe='')}" if ADRESSE_PUBLIQUE else "")
-
-
 def email_configure():
     return bool(env("BREVO_API_KEY") and env("ALERTE_EMAIL_DE") and ADRESSE_PUBLIQUE)
 
 
-async def envoyer(sujet, texte, a):
+async def envoyer(sujet, texte, page, a):
     """Envoie par Brevo. Rend une chaîne vide si le message est accepté, sinon la raison du refus."""
     corps = {
         "sender": {"name": "Monitor", "email": env("ALERTE_EMAIL_DE")},
         "to": [{"email": a}],
         "subject": sujet[:150],
         "textContent": texte,
-        "htmlContent": f"<div style='font:15px/1.5 sans-serif;white-space:pre-wrap'>{html.escape(texte)}</div>",
+        "htmlContent": page,
     }
     try:
         async with httpx.AsyncClient(timeout=15) as c:
@@ -377,16 +363,12 @@ async def notifier(base, maintenant=None):
     base.ecrire("UPDATE alertes SET a_envoyer='' WHERE a_envoyer<>'' AND plateforme IN "
                 "(SELECT p.id FROM plateformes p JOIN comptes c ON c.id=p.proprietaire WHERE c.alertes=0)")
     par_compte = {}
-    for a in base.lire("SELECT a.*, c.id compte, c.email FROM alertes a JOIN plateformes p ON p.id=a.plateforme "
+    for a in base.lire("SELECT a.*, p.nom, c.id compte, c.email FROM alertes a JOIN plateformes p ON p.id=a.plateforme "
                        "JOIN comptes c ON c.id=p.proprietaire WHERE a.a_envoyer<>'' AND c.verifie=1 ORDER BY a.debut"):
         par_compte.setdefault((a["compte"], a["email"]), []).append(a)
     for (compte, email), attente in par_compte.items():
         attente.sort(key=lambda a: (a["a_envoyer"] == "fin", -NIVEAUX[a["gravite"]]))
-        premiere = attente[0]
-        etat = "RÉGLÉ" if premiere["a_envoyer"] == "fin" else MOTS[premiere["gravite"]]
-        sujet = f"[{etat}] {premiere['titre']}" + (f" (+{len(attente) - 1})" if len(attente) > 1 else "")
-        texte = "\n\n".join(message(a) for a in attente) + f"\n\nVoir le détail ou arrêter ces e-mails : {ADRESSE_PUBLIQUE}"
-        erreur = await envoyer(sujet, texte, email)
+        erreur = await envoyer(*courriel.alertes(attente), email)
         base.ecrire("UPDATE comptes SET envoi=? WHERE id=?", erreur, compte)
         if not erreur:
             for a in attente:

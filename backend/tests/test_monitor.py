@@ -18,7 +18,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import (
-    alertes, analyse, cloudflare, comptes, config, courbes, explications, flux, main, plateformes, railway,
+    alertes, analyse, cloudflare, comptes, config, courbes, courriel, explications, flux, main, plateformes, railway,
     rapport, reseau, securite, sondes, stats, suivis, visites,
 )
 from app.base import Base
@@ -178,7 +178,7 @@ def test_notification_reessayee_puis_vidée(base, monkeypatch):
     mesure(base, T - 60, 0); mesure(base, T, 0); passe(base)
     envois, reponses = [], ["panne Brevo", ""]
 
-    async def faux(sujet, texte, a):
+    async def faux(sujet, texte, page, a):
         assert a == "admin@test.fr"
         envois.append(texte)
         return reponses.pop(0)
@@ -187,7 +187,7 @@ def test_notification_reessayee_puis_vidée(base, monkeypatch):
     for _ in range(3):
         asyncio.run(alertes.notifier(base, T))
     assert base.un("SELECT envoi FROM comptes") == ""
-    assert len(envois) == 2 and "URGENT" in envois[0] and "➡️ À faire" in envois[0]
+    assert len(envois) == 2 and "URGENT" in envois[0] and "À faire :" in envois[0]
 
 
 def test_acces():
@@ -325,13 +325,25 @@ def test_envoi_brevo(monkeypatch):
         recues.append(requete)
         return reponse
     monkeypatch.setattr(alertes.httpx, "AsyncClient", lambda **kw: vrai(transport=httpx.MockTransport(repondre), **kw))
-    assert alertes.email_configure() and asyncio.run(alertes.envoyer("Sujet", "<b>chemin</b>", "a@zsr.test")) == ""
+    assert alertes.email_configure() and asyncio.run(alertes.envoyer("Sujet", "texte", "<p>page</p>", "a@zsr.test")) == ""
     corps = json.loads(recues[0].content)
     assert recues[0].headers["api-key"] == "xkeysib-test" and str(recues[0].url) == "https://api.brevo.com/v3/smtp/email"
-    assert corps["to"] == [{"email": "a@zsr.test"}] and "<b>" not in corps["htmlContent"]
+    assert corps["to"] == [{"email": "a@zsr.test"}] and (corps["textContent"], corps["htmlContent"]) == ("texte", "<p>page</p>")
     reponse = httpx.Response(401, json={"message": "Key not found"})
-    erreur = asyncio.run(alertes.envoyer("Sujet", "x", "a@zsr.test"))
+    erreur = asyncio.run(alertes.envoyer("Sujet", "x", "x", "a@zsr.test"))
     assert "Key not found" in erreur and "xkeysib" not in erreur
+
+
+def test_modele_des_emails():
+    a = {"cle": "panne:x:site", "plateforme": "x", "nom": "<b>Site</b>", "titre": "<b>Site</b> : le site ne répond plus", "gravite": "critique",
+         "detail": "<script>1</script>\nligne 2", "action": "Redémarrez-le.", "debut": T, "fin": None, "a_envoyer": "debut"}
+    sujet, texte, page = courriel.alertes([a, {**a, "fin": T + 600, "a_envoyer": "fin"}])
+    assert sujet == "Urgent · <b>Site</b> : le site ne répond plus (et 1 autre)"
+    assert "<script>" not in page and "<b>" not in page and "&lt;script&gt;" in page and "<br>ligne 2" in page
+    assert page.count("Voir les étapes") == 1 and "/#/resoudre/x/panne%3Ax%3Asite" in page and "/#/resoudre/x/panne%3Ax%3Asite" in texte
+    assert "Il a duré 10 min" in page and "Il a duré 10 min" in texte
+    for existe in (True, False):
+        assert all("https://m.test/#/lien/abc" in v for v in courriel.lien_compte("https://m.test/#/lien/abc", existe)[1:])
 
 
 def test_comparaison_et_barres(base):
@@ -650,7 +662,7 @@ def test_inscription_refusee(email, mdp):
 def test_inscription_par_lien(monkeypatch):
     recus = []
 
-    async def envoyer(sujet, texte, a):
+    async def envoyer(sujet, texte, page, a):
         recus.append((a, texte))
         return ""
     monkeypatch.setattr(alertes, "envoyer", envoyer)
@@ -692,7 +704,7 @@ def test_inscription_par_lien(monkeypatch):
 def test_alertes_envoyees_a_chaque_proprietaire(base, monkeypatch):
     recus = []
 
-    async def envoyer(sujet, texte, a):
+    async def envoyer(sujet, texte, page, a):
         recus.append((a, texte))
         return ""
     monkeypatch.setattr(alertes, "envoyer", envoyer)
