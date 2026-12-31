@@ -139,7 +139,7 @@ Les autres points de l'audit de sécurité s'affichent dans l'interface, sans e-
 
 Règles d'envoi :
 
-- **Un problème, un e-mail**, puis un message de rétablissement avec la durée. Plusieurs alertes simultanées sont regroupées. Chaque problème a son cadre : niveau, site, ce qui se passe, ce qu'il faut faire et un bouton vers les étapes (`backend/app/courriel.py`).
+- **Un problème, un e-mail**, puis un message de rétablissement avec la durée. Plusieurs alertes simultanées sont regroupées. Chaque problème a son cadre : niveau, site, ce qui se passe, ce qu'il faut faire et un bouton vers les étapes (modèles HTML dans `backend/app/modeles/`). Aucun émoji dans les e-mails.
 - **Rappel toutes les heures** pour une alerte critique, jusqu'à un clic sur « Je m'en occupe ».
 - **Contrôles de sécurité discrets** : une demande toutes les 2 secondes par site. En rafale, l'hébergeur les prend pour une attaque et bloque la surveillance.
 - **Second essai avant de compter un échec**, et contrôle de la connexion du moniteur, pour éviter les fausses alertes.

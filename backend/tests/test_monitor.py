@@ -342,6 +342,11 @@ def test_modele_des_emails():
     assert "<script>" not in page and "<b>" not in page and "&lt;script&gt;" in page and "<br>ligne 2" in page
     assert page.count("Voir les étapes") == 1 and "/#/resoudre/x/panne%3Ax%3Asite" in page and "/#/resoudre/x/panne%3Ax%3Asite" in texte
     assert "Il a duré 10 min" in page and "Il a duré 10 min" in texte
+    emoji = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F]")
+    essai = courriel.essai()
+    assert "resoudre" not in essai[1] + essai[2]
+    for e in ((sujet, texte, page), essai, courriel.lien_compte("x", True), courriel.lien_compte("x", False)):
+        assert not emoji.search("".join(e))
     for existe in (True, False):
         assert all("https://m.test/#/lien/abc" in v for v in courriel.lien_compte("https://m.test/#/lien/abc", existe)[1:])
 
