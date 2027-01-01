@@ -271,6 +271,14 @@ export const GUIDES = {
     faire: ["Demandez à votre développeur de la fermer ou de la protéger par un mot de passe."],
     dev: "Protéger ou retirer les pages d'état, de métriques et de diagnostic (phpinfo, server-status, actuator, metrics). Un point de santé public ne doit répondre que « ok ».",
   },
+  repertoires: {
+    titre: "Un dossier affiche la liste de ses fichiers",
+    passe: "Un dossier de votre site montre tout ce qu'il contient à n'importe quel visiteur. Un curieux peut ainsi télécharger des fichiers que vous pensiez privés, comme d'anciennes sauvegardes.",
+    faire: ["Demandez à votre hébergeur ou à votre développeur de désactiver l'affichage du contenu des dossiers."],
+    chez: { wordpress: ["Une extension de sécurité peut bloquer l'affichage des dossiers en un réglage."] },
+    dev: "Désactiver l'« autoindex » (Apache : Options -Indexes ; nginx : autoindex off), et retirer du dossier public les sauvegardes et fichiers qui n'ont rien à y faire.",
+    voir: ["fuite-donnees", "aspiration"],
+  },
   https: {
     titre: "Le cadenas n'est pas obligatoire",
     passe: "Votre site s'ouvre aussi sans connexion sécurisée. Sur un Wi-Fi public, quelqu'un peut alors lire ce que tapent vos visiteurs.",

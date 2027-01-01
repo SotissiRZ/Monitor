@@ -24,6 +24,9 @@ FICHIERS = {
     "/db.sqlite3": re.compile(rb"^SQLite format 3"),
     **dict.fromkeys(("/backup.sql", "/dump.sql"), re.compile(rb"(?i)(CREATE TABLE|INSERT INTO|PostgreSQL database dump)")),
     "/docker-compose.yml": re.compile(rb"(?m)^services:"),
+    **dict.fromkeys(("/config.json", "/appsettings.json"), re.compile(rb"(?i)\"?(password|secret|api_?key|database_?url|connection_?string)\"?\s*[:=]")),
+    "/wp-config.php.bak": re.compile(rb"(?i)DB_PASSWORD|DB_NAME"),
+    "/.DS_Store": re.compile(rb"Bud1"),
 }
 DOCS = {
     **dict.fromkeys(("/swagger/", "/api/docs/", "/api/docs", "/docs", "/redoc/"), re.compile(rb"(?i)swagger-ui|redoc")),
@@ -32,7 +35,12 @@ DOCS = {
 DIAGNOSTIC = {
     **dict.fromkeys(("/api/version/", "/version", "/debug", "/info"), re.compile(rb"(?i)keys_detected|api_key|secret_key|database_url|password")),
     "/metrics": re.compile(rb"(?m)^# (HELP|TYPE) "),
+    **dict.fromkeys(("/phpinfo.php", "/info.php"), re.compile(rb"(?i)<title>phpinfo\(\)|PHP Version\s*<")),
+    **dict.fromkeys(("/server-status", "/server-info"), re.compile(rb"(?i)Apache Server (Status|Information)")),
 }
+# Dossiers qui, mal réglés, affichent la liste de leur contenu à tout visiteur.
+REPERTOIRES = ("/uploads/", "/backup/", "/files/", "/media/")
+LISTING = re.compile(rb"(?i)<title>\s*Index of /|Directory listing for|<h1>\s*Index of /")
 SECRETS = {
     "clé Stripe": rb"\b[sr]k_live_[0-9a-zA-Z]{20,}", "clé AWS": rb"\bAKIA[0-9A-Z]{16}\b", "clé Brevo": rb"\bx(?:keysib|smtpsib)-[0-9a-f]{40,}",
     "clé SendGrid": rb"\bSG\.[\w-]{22}\.[\w-]{43}", "jeton GitHub": rb"\bgh[pousr]_[A-Za-z0-9]{36}", "clé Anthropic": rb"\bsk-ant-[\w-]{30,}",
@@ -143,6 +151,17 @@ async def diagnostic(c, p):
     return resultat("moyenne", "Visibles", "Une page interne, utile aux seuls techniciens, est ouverte à tous.",
                     "Faites supprimer cette page, ou réservez-la aux administrateurs.", ", ".join(t)) if t \
         else resultat("ok", "Protégées", "Aucune page interne ouverte au public.")
+
+
+async def repertoires(c, p):
+    """Un dossier mal réglé affiche la liste de ses fichiers : un visiteur voit tout ce qu'il contient."""
+    async def un(url):
+        r, corps = await _fouiller(c, url)
+        return url if r.status_code == 200 and LISTING.search(corps) else None
+    t = [u for u in await asyncio.gather(*(un(racine + chemin) for racine in racines(p) for chemin in REPERTOIRES)) if u]
+    return resultat("haute", "Ouverts", "Certains dossiers de votre site affichent la liste de leurs fichiers à n'importe quel visiteur.",
+                    "Faites désactiver l'affichage du contenu des dossiers (« directory listing ») chez votre hébergeur.", ", ".join(t)) if t \
+        else resultat("ok", "Fermés", "Les dossiers de votre site ne dévoilent pas la liste de leurs fichiers.")
 
 
 async def versions(c, p):
@@ -296,7 +315,8 @@ CONTROLES = (
     ("https", "Connexion sécurisée", https), ("cors", "Accès depuis d'autres sites", cors), ("admin", "Page d'administration", administration),
     ("chiffrement", "Protection des échanges", chiffrement), ("entetes", "Protections du navigateur", entetes), ("cookies", "Connexion des utilisateurs", cookies),
     ("courriel", "E-mails à votre nom", courriel), ("parefeu", "Filtre contre les attaques", parefeu), ("docs", "Mode d'emploi technique", documentation),
-    ("diagnostic", "Pages internes", diagnostic), ("sources", "Code du site", code_source), ("versions", "Logiciels utilisés", versions),
+    ("diagnostic", "Pages internes", diagnostic), ("repertoires", "Dossiers ouverts", repertoires),
+    ("sources", "Code du site", code_source), ("versions", "Logiciels utilisés", versions),
 )
 # Ce que voit un visiteur ordinaire. Les autres contrôles cherchent des failles : réservés à qui prouve que le site est à lui.
 POUR_TOUS = {"https", "entetes", "courriel", "parefeu", "versions"}

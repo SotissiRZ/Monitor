@@ -443,6 +443,8 @@ def test_audit_site_mal_protege(monkeypatch):
             return httpx.Response(200, text='{"keys_detected":{}}')
         if chemin == "/openapi.json":
             return httpx.Response(200, text='{"openapi": "3.1"}')
+        if chemin == "/uploads/":
+            return httpx.Response(200, text="<title>Index of /uploads</title>")
         if "inexistante" in chemin:
             return httpx.Response(404, text="DEBUG = True")
         if chemin in ("/", "/sante"):
@@ -451,8 +453,8 @@ def test_audit_site_mal_protege(monkeypatch):
         return httpx.Response(404)
     r = audit(monkeypatch, repondre)
     assert {i for i, c in r.items() if c["ton"] == "critique"} == {"fichiers", "cles", "debug"}
-    assert {i for i, c in r.items() if c["ton"] == "haute"} == {"https", "cors"}
-    assert {i for i, c in r.items() if c["ton"] == "moyenne"} == set(r) - {"fichiers", "cles", "debug", "https", "cors"}
+    assert {i for i, c in r.items() if c["ton"] == "haute"} == {"https", "cors", "repertoires"}
+    assert {i for i, c in r.items() if c["ton"] == "moyenne"} == set(r) - {"fichiers", "cles", "debug", "https", "cors", "repertoires"}
     assert cle not in json.dumps(r) and "abc" not in json.dumps(r)               # jamais la valeur du secret
     assert all(c["corriger"] and c["technique"] for c in r.values())
 
@@ -477,6 +479,26 @@ def test_audit_impossible_reste_inconnu(monkeypatch):
     def repondre(q):
         raise httpx.ConnectTimeout("lent")
     assert {c["ton"] for i, c in audit(monkeypatch, repondre).items() if i != "chiffrement"} == {"inconnu"}
+
+
+def test_audit_nouveaux_controles(monkeypatch):
+    """Fichier de config avec secret, page phpinfo et dossier listé : les nouveaux contrôles réagissent."""
+    def repondre(q):
+        if q.url.host == "dns.google":
+            return httpx.Response(200, json={"Status": 3})
+        chemin = q.url.path
+        if chemin == "/config.json":
+            return httpx.Response(200, text='{"database_url": "postgres://u:motdepasse@h/db"}')
+        if chemin == "/phpinfo.php":
+            return httpx.Response(200, text="<title>phpinfo()</title>")
+        if chemin == "/backup/":
+            return httpx.Response(200, text="<html><h1>Index of /backup</h1></html>")
+        return httpx.Response(200, text="<html>page introuvable</html>")            # soft-404 partout ailleurs
+    r = audit(monkeypatch, repondre)
+    assert r["fichiers"]["ton"] == "critique" and "/config.json" in r["fichiers"]["technique"]
+    assert r["diagnostic"]["ton"] == "moyenne" and "/phpinfo.php" in r["diagnostic"]["technique"]
+    assert r["repertoires"]["ton"] == "haute" and "/backup/" in r["repertoires"]["technique"]
+    assert "motdepasse" not in json.dumps(r)                                        # jamais la valeur du secret
 
 
 def test_version_django():
