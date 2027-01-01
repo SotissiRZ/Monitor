@@ -50,12 +50,19 @@ export function barreDispo(tranches, libelle, parJour) {
 export const resoudre = (pid, cle) => guideDe(cle) && el("a", { class: "bouton resoudre", href: `#/resoudre/${pid}/${encodeURIComponent(cle)}` }, "Résoudre");
 
 const phrase = t => t[0].toUpperCase() + t.slice(1);
+// Verdict de l'analyste : sa couleur vient du verdict, pas de la gravité de l'alerte.
+const TON_ANALYSE = { benin: "ok", soft: "info", danger: "critique", bourrage: "haute" };
+const blocAnalyse = v => el("div", { class: `analyse ${TON_ANALYSE[v.categorie] || "info"}` }, pastille(TON_ANALYSE[v.categorie] || "info"),
+  el("div", {}, el("span", { class: "etiquette" }, "Analyse de Monitor"), el("b", { class: "titre" }, v.titre),
+    el("p", { class: "doux" }, v.recit || v.explication), el("p", { class: "conseil" }, el("b", {}, "À faire "), v.action)));
+
 export function carteAlerte(a) {
   return el("article", { class: `alerte ${a.gravite}` }, pastille(a.gravite), el("div", {},
     el("strong", {}, a.titre),
     el("p", { class: "doux" }, `${GRAVITES[a.gravite]} · depuis ${duree(etat.donnees.maintenant - a.debut)}${a.acquittee ? " · pris en charge" : ""}`),
     a.detail && el("p", { class: "doux" }, phrase(a.detail)),
-    a.action && el("p", { class: "correction" }, el("b", {}, "À faire "), a.action)),
+    a.analyse && blocAnalyse(a.analyse),
+    !a.analyse && a.action && el("p", { class: "correction" }, el("b", {}, "À faire "), a.action)),
     el("div", { class: "groupe" }, resoudre(a.plateforme, a.cle), a.gravite !== "info" && !a.acquittee && el("button", { title: "Arrête les rappels par e-mail", onclick: async () => {
       await envoyer("POST", `/api/alertes/${a.id}/acquitter`); etat.recharger();
     } }, "Je m'en occupe")));

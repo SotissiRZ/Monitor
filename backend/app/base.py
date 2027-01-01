@@ -18,7 +18,8 @@ CREATE INDEX IF NOT EXISTS i_series_courbes ON series(plateforme, nom, service, 
 CREATE TABLE IF NOT EXISTS etats(cle TEXT PRIMARY KEY, ts INTEGER, valeur TEXT);
 CREATE TABLE IF NOT EXISTS alertes(
   id INTEGER PRIMARY KEY, cle TEXT, plateforme TEXT, gravite TEXT, titre TEXT, detail TEXT, action TEXT,
-  debut INTEGER, fin INTEGER, acquittee INTEGER DEFAULT 0, a_envoyer TEXT DEFAULT '', envoyee INTEGER DEFAULT 0);
+  debut INTEGER, fin INTEGER, acquittee INTEGER DEFAULT 0, a_envoyer TEXT DEFAULT '', envoyee INTEGER DEFAULT 0,
+  analyse TEXT DEFAULT '');
 CREATE INDEX IF NOT EXISTS i_alertes ON alertes(fin, debut);
 CREATE TABLE IF NOT EXISTS plateformes(
   id TEXT PRIMARY KEY, nom TEXT, site TEXT, attendu_site TEXT, api TEXT, attendu_api TEXT, jeton TEXT DEFAULT '',
@@ -59,6 +60,8 @@ class Base:
         presentes = {r["name"] for r in self.cx.execute("PRAGMA table_info(comptes)")}
         for colonne in {"prenom", "nom", "entreprise", "contact"} - presentes:
             self.cx.execute(f"ALTER TABLE comptes ADD COLUMN {colonne} TEXT DEFAULT ''")
+        if "analyse" not in {r["name"] for r in self.cx.execute("PRAGMA table_info(alertes)")}:  # verdict de l'analyste
+            self.cx.execute("ALTER TABLE alertes ADD COLUMN analyse TEXT DEFAULT ''")
         self.cx.execute("CREATE INDEX IF NOT EXISTS i_proprietaire ON plateformes(proprietaire)")
 
     def lire(self, sql, *args):

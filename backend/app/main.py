@@ -13,7 +13,7 @@ from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Req
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
-from . import alertes, analyse, cloudflare, comptes, config, courbes, courriel, flux, plateformes, railway, rapport, securite, sondes, stats, suivis, visites
+from . import alertes, analyse, analyste, cloudflare, comptes, config, courbes, courriel, flux, plateformes, railway, rapport, securite, sondes, stats, suivis, visites
 from .base import Base
 
 logging.getLogger("httpx").setLevel(logging.WARNING)  # une ligne par contrôle noierait les vrais messages
@@ -187,6 +187,7 @@ async def cycle_alertes():
     if marche["internet"]:
         alertes.appliquer(base, list(alertes.evaluer(base, memoire)))
         await alertes.notifier(base)
+        await analyste.enrichir(base)  # narration de Claude, si une clé API est configurée
 
 
 async def signe_de_vie():
@@ -613,9 +614,12 @@ def etat(compte: Compte):
             "proxy_cf": (base.etat(f"cloudflare:{pid}") or {}).get("proxy"),
             "visiteurs": visiteurs, "vues": vues,
         })
+    ouvertes = base.lire(f"SELECT * FROM alertes WHERE fin IS NULL AND {A_MOI} ORDER BY debut DESC", compte["id"])
+    for a in ouvertes:
+        a["analyse"] = json.loads(a["analyse"]) if a.get("analyse") else None  # verdict de l'analyste, ou rien
     return {
         "maintenant": t, "dernier_cycle": int(marche["cycle"]), "internet": marche["internet"], "plateformes": fiches,
-        "alertes": base.lire(f"SELECT * FROM alertes WHERE fin IS NULL AND {A_MOI} ORDER BY debut DESC", compte["id"]),
+        "alertes": ouvertes,
         "journal": base.lire(f"SELECT * FROM alertes WHERE fin IS NOT NULL AND debut>? AND {A_MOI} ORDER BY debut DESC LIMIT 50",
                              t - 30 * 86400, compte["id"]),
         "adresse_publique": config.ADRESSE_PUBLIQUE if config.ADRESSE_PUBLIQUE.startswith("https://") else None,

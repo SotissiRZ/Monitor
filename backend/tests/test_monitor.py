@@ -18,7 +18,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import (
-    alertes, analyse, cloudflare, comptes, config, courbes, courriel, explications, flux, main, plateformes, railway,
+    alertes, analyse, analyste, cloudflare, comptes, config, courbes, courriel, explications, flux, main, plateformes, railway,
     rapport, reseau, securite, sondes, stats, suivis, visites,
 )
 from app.base import Base
@@ -1308,3 +1308,98 @@ def test_reseau_lecture_incomplete(monkeypatch):
     assert complet == debut + 200
     v = flux.volumes(lignes, {"s": "site"}, debut, debut + 300, complet)
     assert list(v) == [(debut + 300, "site", "envoye")] and 280 < v[debut + 300, "site", "envoye"] < 330
+
+
+# ---------- Analyste de triage des attaques ----------
+
+def _mem(pid, evenements):
+    m = railway.Memoire()
+    m.evenements[pid] = [(int(time.time()), *e) for e in evenements]
+    return m
+
+
+def test_triage_scan_benin(base):
+    # Toutes les adresses sensibles répondent « introuvable » : rien obtenu, aucun fichier exposé.
+    base.poser("controles:zinafast", [{"id": "fichiers", "nom": "Fichiers privés", "ton": "ok", "court": "Protégés",
+                                       "texte": "", "corriger": "", "technique": ""}])
+    mem = _mem("zinafast", [("scan", "6.6.6.6", "/.env", 404), ("scan", "6.6.6.6", "/.git/config", 404)])
+    t = analyste.trier(base, mem, ZF, "scan:zinafast")
+    assert t["categorie"] == "benin" and t["gravite"] == "info" and t["preuves"]["ip"] == "6.6.6.6"
+
+
+def test_triage_scan_soft_200(base):
+    # Le robot reçoit des 200, mais l'audit confirme qu'aucun fichier n'est exposé : c'est le shell HTML.
+    base.poser("controles:zinafast", [{"id": "fichiers", "nom": "Fichiers privés", "ton": "ok", "court": "Protégés",
+                                       "texte": "", "corriger": "", "technique": ""}])
+    mem = _mem("zinafast", [("scan", "5.5.5.5", "/.env", 200), ("scan", "5.5.5.5", "/service-account.json", 200)])
+    t = analyste.trier(base, mem, ZF, "scan:zinafast")
+    assert t["categorie"] == "soft" and t["gravite"] == "info" and "404" in t["action"]
+
+
+def test_triage_scan_danger(base):
+    # L'audit signale une vraie fuite de fichiers : un robot qui sonde devient critique.
+    base.poser("controles:zinafast", [{"id": "fichiers", "nom": "Fichiers privés", "ton": "critique", "court": "Accessibles",
+                                       "texte": "", "corriger": "", "technique": ""}])
+    mem = _mem("zinafast", [("scan", "6.6.6.6", "/.env", 200)])
+    t = analyste.trier(base, mem, ZF, "scan:zinafast")
+    assert t["categorie"] == "danger" and t["gravite"] == "critique"
+
+
+def test_triage_connexion_bourrage(base):
+    seuil_ip = config.SEUILS["echecs_connexion_ip"]
+    evs = [("connexion", "7.7.7.7", "/api/auth/login", 401) for _ in range(seuil_ip)]
+    t = analyste.trier(base, _mem("zinafast", evs), ZF, "connexions:zinafast")
+    assert t["categorie"] == "bourrage" and t["gravite"] == "haute" and t["preuves"]["n"] == seuil_ip
+
+
+def test_triage_hors_perimetre(base):
+    assert analyste.trier(base, railway.Memoire(), ZF, "panne:zinafast:site") is None
+
+
+def test_triage_silence_scan_benin_bout_en_bout(base):
+    # Un scan sans succès devient « info » : ni e-mail ni pastille rouge, mais visible avec son verdict.
+    evs = [("scan", "6.6.6.6", f"/.env{i}", 404) for i in range(config.SEUILS["scans_ip"] + 1)]
+    a = passe(base, T, _mem("zinafast", evs))["scan:zinafast"]
+    assert a["gravite"] == "info" and a["a_envoyer"] == ""
+    assert json.loads(a["analyse"])["categorie"] == "benin"
+
+
+# ---------- Narration par Claude (couche facultative) ----------
+
+def test_narration_sans_cle_ne_fait_rien(base, monkeypatch):
+    # Sans clé API, aucune requête réseau : narrer rend None et disponible() est faux.
+    monkeypatch.setattr(analyste, "env", lambda k, *a: "")
+    assert analyste.disponible() is False
+    assert asyncio.run(analyste.narrer({"titre": "t", "explication": "e"})) is None
+
+
+def test_enrichir_pose_le_recit_de_claude(base, monkeypatch):
+    # Avec une clé, enrichir demande la narration à Claude et la range dans l'analyse de l'alerte.
+    monkeypatch.setattr(analyste, "env", lambda k, *a: "clé-test")
+
+    async def faux(verdict):
+        return "En clair : un robot a essayé, sans succès."
+    monkeypatch.setattr(analyste, "narrer", faux)
+
+    evs = [("scan", "6.6.6.6", f"/.env{i}", 404) for i in range(config.SEUILS["scans_ip"] + 1)]
+    passe(base, T, _mem("zinafast", evs))
+    asyncio.run(analyste.enrichir(base))
+    a = base.lire("SELECT analyse FROM alertes WHERE cle='scan:zinafast' AND fin IS NULL")[0]
+    assert json.loads(a["analyse"])["recit"] == "En clair : un robot a essayé, sans succès."
+
+
+def test_enrichir_ne_retente_pas_une_narration_echouee(base, monkeypatch):
+    # narrer a déjà échoué (recit=None présent) : on ne rappelle pas Claude.
+    monkeypatch.setattr(analyste, "env", lambda k, *a: "clé-test")
+    appels = []
+
+    async def faux(verdict):
+        appels.append(1)
+        return None
+    monkeypatch.setattr(analyste, "narrer", faux)
+
+    evs = [("scan", "6.6.6.6", f"/.env{i}", 404) for i in range(config.SEUILS["scans_ip"] + 1)]
+    passe(base, T, _mem("zinafast", evs))
+    asyncio.run(analyste.enrichir(base))
+    asyncio.run(analyste.enrichir(base))          # deuxième cycle : la tentative est déjà marquée
+    assert len(appels) == 1

@@ -3,6 +3,7 @@
 `evaluer` rend des couples (clé, anomalie ou None). None ferme l'alerte ; une clé absente veut dire
 « je ne sais pas » et laisse l'alerte telle quelle, pour ne jamais annoncer un faux rétablissement.
 """
+import json
 import statistics
 import time
 from collections import Counter
@@ -10,7 +11,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from . import courriel, flux, plateformes, suivis
+from . import analyste, courriel, flux, plateformes, suivis
 from .config import ADRESSE_PUBLIQUE, SEUILS, env
 from .courriel import duree
 from .securite import bilan
@@ -19,8 +20,21 @@ NIVEAUX = {"info": 0, "moyenne": 1, "haute": 2, "critique": 3}
 RAPPEL = 3600
 
 
-def anomalie(p, gravite, titre, detail, action):
-    return {"plateforme": p["id"], "gravite": gravite, "titre": f"{p['nom']} : {titre}", "detail": detail, "action": action}
+def anomalie(p, gravite, titre, detail, action, analyse=None):
+    return {"plateforme": p["id"], "gravite": gravite, "titre": f"{p['nom']} : {titre}", "detail": detail,
+            "action": action, "analyse": analyse}
+
+
+def _trier(base, mem, p, cle, a):
+    """Attache le verdict de l'analyste à une alerte d'attaque et aligne sa gravité
+    (un scan bénin passe en « info » : plus d'e-mail ni de pastille rouge, juste pour information)."""
+    if not a:
+        return a
+    v = analyste.trier(base, mem, p, cle)
+    if v:
+        a["gravite"] = v["gravite"]
+        a["analyse"] = {k: v[k] for k in ("categorie", "titre", "explication", "action")}
+    return a
 
 
 def _mediane(base, cible, depuis):
@@ -270,19 +284,19 @@ def _railway(base, mem, maintenant):
         echecs = Counter(e[2] for e in ev if e[1] == "connexion")
         ip, n = (echecs.most_common(1) or [("", 0)])[0]
         massif = sum(echecs.values()) >= SEUILS["echecs_connexion_total"]
-        yield f"connexions:{pid}", anomalie(
+        yield f"connexions:{pid}", _trier(base, mem, p, f"connexions:{pid}", anomalie(
             p, "critique" if massif else "haute", "quelqu'un essaie de forcer des comptes",
             f"{sum(echecs.values())} connexions ratées en 15 min. Adresse la plus active : {ip} ({n} essais)",
             "Limitez le nombre d'essais de connexion et prévenez les personnes visées. Avant de bloquer une adresse, vérifiez que ce n'est pas celle de votre propre site.",
-        ) if massif or n >= SEUILS["echecs_connexion_ip"] else None
+        ) if massif or n >= SEUILS["echecs_connexion_ip"] else None)
 
         scans = Counter(e[2] for e in ev if e[1] == "scan")
         ip, n = (scans.most_common(1) or [("", 0)])[0]
         exemples = list(dict.fromkeys(e[3] for e in ev if e[1] == "scan" and e[2] == ip))[:3]
-        yield f"scan:{pid}", anomalie(
+        yield f"scan:{pid}", _trier(base, mem, p, f"scan:{pid}", anomalie(
             p, "moyenne", "un robot cherche des failles", f"{ip} a essayé {n} adresses sensibles en 15 min ({', '.join(exemples)})",
             "C'est courant sur Internet. Regardez dans « Sécurité » que rien n'est exposé.",
-        ) if n >= SEUILS["scans_ip"] else None
+        ) if n >= SEUILS["scans_ip"] else None)
 
         yield from _reseau(base, p, maintenant)
         ip, n = (Counter(e[2] for e in ev).most_common(1) or [("", 0)])[0]
@@ -313,15 +327,15 @@ def appliquer(base, resultats, maintenant=None):
         o = ouvertes.get(cle)
         if a and not o:
             base.ecrire(
-                "INSERT INTO alertes(cle,plateforme,gravite,titre,detail,action,debut,a_envoyer) VALUES(?,?,?,?,?,?,?,?)",
+                "INSERT INTO alertes(cle,plateforme,gravite,titre,detail,action,debut,a_envoyer,analyse) VALUES(?,?,?,?,?,?,?,?,?)",
                 cle, a["plateforme"], a["gravite"], a["titre"], a["detail"], a["action"], maintenant,
-                "" if a["gravite"] == "info" else "debut")
+                "" if a["gravite"] == "info" else "debut", json.dumps(a["analyse"]) if a.get("analyse") else "")
         elif a:
             pire = NIVEAUX[a["gravite"]] > NIVEAUX[o["gravite"]]
             rappel = a["gravite"] == "critique" and not o["acquittee"] and o["envoyee"] and maintenant - o["envoyee"] >= RAPPEL
             base.ecrire(
-                "UPDATE alertes SET gravite=?, titre=?, detail=?, action=?, a_envoyer=?, acquittee=? WHERE id=?",
-                a["gravite"], a["titre"], a["detail"], a["action"],
+                "UPDATE alertes SET gravite=?, titre=?, detail=?, action=?, analyse=?, a_envoyer=?, acquittee=? WHERE id=?",
+                a["gravite"], a["titre"], a["detail"], a["action"], json.dumps(a["analyse"]) if a.get("analyse") else "",
                 "debut" if pire else "rappel" if rappel else o["a_envoyer"], 0 if pire else o["acquittee"], o["id"])
         elif o:
             # Ne prévenir du retour à la normale que si l'ouverture a bien été envoyée.
