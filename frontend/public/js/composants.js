@@ -52,7 +52,7 @@ export const resoudre = (pid, cle) => guideDe(cle) && el("a", { class: "bouton r
 const phrase = t => t[0].toUpperCase() + t.slice(1);
 // Verdict de l'analyste : sa couleur vient du verdict, pas de la gravité de l'alerte.
 const TON_ANALYSE = { benin: "ok", soft: "info", danger: "critique", bourrage: "haute" };
-const blocAnalyse = v => el("div", { class: `analyse ${TON_ANALYSE[v.categorie] || "info"}` }, pastille(TON_ANALYSE[v.categorie] || "info"),
+const blocAnalyse = v => el("div", { class: `encadre-analyse ${TON_ANALYSE[v.categorie] || "info"}` }, pastille(TON_ANALYSE[v.categorie] || "info"),
   el("div", {}, el("span", { class: "etiquette" }, "Analyse de Monitor"), el("b", { class: "titre" }, v.titre),
     el("p", { class: "doux" }, v.recit || v.explication), el("p", { class: "conseil" }, el("b", {}, "À faire "), v.action)));
 

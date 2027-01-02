@@ -83,10 +83,10 @@ button.icone{padding:0;width:36px;justify-content:center;border-color:transparen
 /* Alertes, contrôles */
 .alerte{display:flex;gap:13px;align-items:flex-start;padding:14px 16px;border-radius:10px;border:1px solid color-mix(in srgb,var(--ton) 38%,var(--trait));background:color-mix(in srgb,var(--ton) 7%,var(--carte))}
 .alerte>div{flex:1;min-width:0;overflow-wrap:anywhere}.alerte p{margin-top:3px}.alerte .correction{margin-top:8px;background:color-mix(in srgb,var(--ton) 10%,var(--carte))}
-.analyse{margin-top:10px;padding:11px 13px;border-radius:9px;display:flex;gap:10px;align-items:flex-start;border:1px solid color-mix(in srgb,var(--ton) 42%,var(--trait));background:color-mix(in srgb,var(--ton) 12%,var(--carte))}
-.analyse>div{flex:1;min-width:0}.analyse .pastille{width:22px;height:22px;margin-top:1px}
-.analyse .etiquette{font-size:11px;font-weight:600;letter-spacing:.05em;text-transform:uppercase;color:var(--ton)}
-.analyse b.titre{display:block;margin-top:1px;font-size:14.5px}.analyse .conseil{margin-top:7px;font-size:13.5px}
+.encadre-analyse{margin-top:10px;padding:11px 13px;border-radius:9px;display:flex;gap:10px;align-items:flex-start;border:1px solid color-mix(in srgb,var(--ton) 42%,var(--trait));background:color-mix(in srgb,var(--ton) 12%,var(--carte))}
+.encadre-analyse>div{flex:1;min-width:0}.encadre-analyse .pastille{width:22px;height:22px;margin-top:1px}
+.encadre-analyse .etiquette{font-size:11px;font-weight:600;letter-spacing:.05em;text-transform:uppercase;color:var(--ton)}
+.encadre-analyse b.titre{display:block;margin-top:1px;font-size:14.5px}.encadre-analyse .conseil{margin-top:7px;font-size:13.5px}
 .jour{margin-top:18px}.jour:first-of-type{margin-top:0}.jour h3{color:var(--doux);font-size:13px;margin-bottom:6px}
 .vide{display:grid;justify-items:center;gap:6px;padding:26px 16px;text-align:center}.vide>.pastille,.vide>.ico{width:30px;height:30px;margin-bottom:4px}.vide .ico{color:var(--doux)}.vide button{margin-top:10px}
 .controles,.barres,.liste-sites,.points{list-style:none;margin:0;padding:0}.controles li{display:grid;grid-template-columns:156px minmax(0,1fr);gap:14px;padding:12px 0;border-top:1px solid var(--trait)}.controles li:first-child,.liste-sites li:first-child{border:0;padding-top:0}
